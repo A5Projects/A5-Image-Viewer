@@ -4,7 +4,7 @@ import tempfile
 from threading import Event
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -32,11 +32,21 @@ class ThumbnailRevisitTests(unittest.TestCase):
         self.other = Path(directory.name) / "other"
         self.first.mkdir()
         self.other.mkdir()
-        decoder = patch.object(thumbnail_view, "_read_thumbnail_image",
-                               wraps=thumbnail_view._read_thumbnail_image)
-        self.decode = decoder.start()
-        self.addCleanup(decoder.stop)
+        config = patch.object(file_ops, "CONFIG_FILE", str(self.first.parent / "config.json"))
+        config.start()
+        self.addCleanup(config.stop)
         self.view = ThumbnailView()
+        self.decode = Mock(wraps=_read_thumbnail_image)
+
+        def read_for_view(path, target_size, queue=None):
+            # Older windows can still deliver work while this test pumps Qt events.
+            if queue is not None and queue.decode_budget is self.view.decode_budget:
+                return self.decode(path, target_size, queue)
+            return _read_thumbnail_image(path, target_size, queue)
+
+        decoder = patch.object(thumbnail_view, "_read_thumbnail_image", read_for_view)
+        decoder.start()
+        self.addCleanup(decoder.stop)
         self.addCleanup(self.view.close)
         self.addCleanup(self.view.shutdown)
         self.view.apply_resource_settings({"thumbnail_workers": 1})
@@ -157,9 +167,6 @@ class ThumbnailRevisitTests(unittest.TestCase):
         self.assertEqual(large.pixelColor(120, 0).alpha(), 0)
 
     def test_keep_date_conversion_replaces_thumbnail_in_another_visited_folder(self):
-        config = patch.object(file_ops, "CONFIG_FILE", str(self.first.parent / "config.json"))
-        config.start()
-        self.addCleanup(config.stop)
         window = MainWindow()
         self.addCleanup(window.close)
         self.addCleanup(window.crop_prefetch_service.shutdown)
