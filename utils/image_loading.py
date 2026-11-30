@@ -6,7 +6,7 @@ import warnings
 from contextlib import contextmanager
 
 from PIL import Image
-from PyQt6.QtCore import QSize
+from PyQt6.QtCore import QFile, QSize
 from PyQt6.QtGui import QImageReader
 
 from utils.file_ops import get_image_settings
@@ -43,12 +43,27 @@ def check_image_size(width, height, limit_mb):
         )
 
 
-def _first_frame_size(reader, path):
+@contextmanager
+def open_image_reader(path):
+    # QImageReader(path).device() exposes a borrowed QFile. Concurrent reader
+    # teardown can invalidate that Python wrapper. Own the device throughout
+    # header inspection and decoding, then explicitly release its file handle.
+    source = QFile(os.fspath(path))
+    reader = QImageReader(source)
+    try:
+        reader.setAutoTransform(False)
+        yield reader, source
+    finally:
+        reader.setDevice(None)
+        source.close()
+
+
+def _first_frame_size(reader, source, path):
     # Qt scans all GIF frames for reader.size(). Its decoder renders onto the
     # logical screen declared at the start of the file. Peek on the same device
     # used for decoding so a replacement file cannot invalidate the size check.
     if os.path.splitext(path)[1].lower() == ".gif" and reader.format() == b"gif":
-        header = bytes(reader.device().peek(10))
+        header = bytes(source.peek(10))
         if len(header) < 10:
             raise ImageLoadError("Unable to open image: incomplete GIF header.")
         width = int.from_bytes(header[6:8], "little")
@@ -61,10 +76,8 @@ def _first_frame_size(reader, path):
 
 def read_full_image(path):
     limit = apply_image_loading_settings()
-    reader = QImageReader(os.fspath(path))
-    reader.setAutoTransform(False)
-    try:
-        size = _first_frame_size(reader, path)
+    with open_image_reader(path) as (reader, source):
+        size = _first_frame_size(reader, source, path)
         if size.isValid():
             check_image_size(size.width(), size.height(), limit)
             effective_limit = QImageReader.allocationLimit()
@@ -81,22 +94,16 @@ def read_full_image(path):
         if image.isNull():
             raise ImageLoadError(f"Unable to open image: {reader.errorString()}")
         return image
-    finally:
-        # Release the Windows file handle even when an exception is retained.
-        reader.setFileName("")
 
 
 @contextmanager
 def open_limited_pil_image(path, limit):
     # Some Pillow codecs allocate a canvas inside Image.open(). Probe the header
     # first, and recheck the opened image in case the file changed.
-    reader = QImageReader(os.fspath(path))
-    try:
-        size = _first_frame_size(reader, path)
+    with open_image_reader(path) as (reader, source):
+        size = _first_frame_size(reader, source, path)
         if size.isValid():
             check_image_size(size.width(), size.height(), limit)
-    finally:
-        reader.setFileName("")
     try:
         with Image.open(path) as image:
             check_image_size(image.width, image.height, limit)

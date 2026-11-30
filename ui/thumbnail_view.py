@@ -18,6 +18,7 @@ from ui.thumbnail_history import (
 from ui.thumbnail_decode import ThumbnailDecodeBudget, read_scaled_thumbnail
 from ui.gif_playback import GifPlayback
 from utils.image_loading import ImageLoadError
+from utils.worker_errors import report_worker_error
 
 PATH_ROLE = Qt.ItemDataRole.UserRole
 KIND_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -170,7 +171,16 @@ def scan_folder(folder_path, sort_key, reverse, supported_formats, video_formats
     return files
 
 
-class FolderScan(QRunnable):
+class BrowserRunnable(QRunnable):
+    def run(self):
+        # Exceptions crossing this Qt virtual method can terminate a windowed build.
+        try:
+            self._run()
+        except Exception:
+            report_worker_error(type(self).__name__)
+
+
+class FolderScan(BrowserRunnable):
     def __init__(self, arguments, generation, cancelled, results, disk_cache=None):
         super().__init__()
         self.arguments = arguments
@@ -182,7 +192,7 @@ class FolderScan(QRunnable):
     def stop(self):
         self.cancelled.set()
 
-    def run(self):
+    def _run(self):
         disk_meta = {}
         try:
             records = scan_folder(*self.arguments, cancelled=self.cancelled.is_set)
@@ -191,9 +201,13 @@ class FolderScan(QRunnable):
                 try:
                     disk_meta = self.disk_cache.get_folder_metadata(self.arguments[0])
                 except Exception:
+                    report_worker_error("Thumbnail cache metadata", self.arguments[0])
                     disk_meta = {}
         except OSError as exc:
             records, error = [], str(exc)
+        except Exception as exc:
+            report_worker_error("Folder scan", self.arguments[0] if self.arguments else None)
+            records, error = [], str(exc) or type(exc).__name__
         if not self.cancelled.is_set():
             self.results.scan.emit(self.generation, records, error, disk_meta)
 
@@ -336,6 +350,9 @@ class ThumbnailTaskQueue:
             if success:
                 self.awaiting_delivery.add(row)
             else:
+                # Signal delivery can fail after a result reserved its GUI slot.
+                self.awaiting_delivery.discard(row)
+                self.requested_after_delivery.discard(row)
                 self.failed_rows.add(row)
             self.condition.notify_all()
 
@@ -378,7 +395,7 @@ class ThumbnailResults(QObject):
     folder = pyqtSignal(int, str, object)
 
 
-class ThumbnailWorker(QRunnable):
+class ThumbnailWorker(BrowserRunnable):
     def __init__(self, files, task_queue, generation, target_size, history, results, disk_cache=None):
         super().__init__()
         self.files = files
@@ -389,16 +406,17 @@ class ThumbnailWorker(QRunnable):
         self.results = results
         self.disk_cache = disk_cache
 
-    def run(self):
+    def _run(self):
         while True:
             row, priority = self.task_queue.take_next()
             if row is None:
                 return
 
-            record = self.files[row]
-            file_path, _, _, _, _, _, fingerprint = record
+            record = None
             success = False
             try:
+                record = self.files[row]
+                file_path, _, _, _, _, _, fingerprint = record
                 cached = self.history.get(file_path, fingerprint, CANONICAL_THUMBNAIL_SIZE)
                 packed = None
                 write_to_disk = False
@@ -441,16 +459,18 @@ class ThumbnailWorker(QRunnable):
                 if not img.isNull():
                     priority = self.task_queue.is_priority_result(row, priority)
                     self.task_queue.task_done(row, True)
-                    success = True
                     self.results.thumbnail.emit(
                         self.generation, row, record, img, width, height,
                         priority, packed, write_to_disk,
                     )
-            except Exception:
+                    success = True
+            except (ImageLoadError, OSError):
                 pass
+            except Exception:
+                report_worker_error("Image thumbnail", record[0] if record else None)
             if not success:
                 self.task_queue.task_done(row, False)
-                if self.files[row] is not record:
+                if record is not None and self.files[row] is not record:
                     self.task_queue.retry_rows([row])
 
 
@@ -508,7 +528,7 @@ class FolderPreviewQueue:
             self.decode_budget.wake()
 
 
-class FolderPreviewWorker(QRunnable):
+class FolderPreviewWorker(BrowserRunnable):
     def __init__(self, task_queue, generation, target_size, supported_formats,
                  entry_limit=2000, start_delay_ms=1200, results=None):
         super().__init__()
@@ -520,16 +540,19 @@ class FolderPreviewWorker(QRunnable):
         self.start_delay_ms = max(0, int(start_delay_ms))
         self.results = results
 
-    def run(self):
+    def _run(self):
         with self.task_queue.condition:
             self.task_queue.condition.wait_for(lambda: not self.task_queue.running, self.start_delay_ms / 1000)
         while self.task_queue.running:
             folder_path = self.task_queue.take_next()
             if folder_path is None:
                 return
-            preview = self.build_preview(folder_path)
-            if self.results and preview is not None and not preview.isNull() and self.task_queue.running:
-                self.results.folder.emit(self.generation, folder_path, preview)
+            try:
+                preview = self.build_preview(folder_path)
+                if self.results and preview is not None and not preview.isNull() and self.task_queue.running:
+                    self.results.folder.emit(self.generation, folder_path, preview)
+            except Exception:
+                report_worker_error("Folder preview", folder_path)
 
     def build_preview(self, folder_path):
         target = self.target_size
@@ -558,7 +581,10 @@ class FolderPreviewWorker(QRunnable):
                         continue
                     try:
                         image = _read_folder_preview_image(entry.path, cell_width, cell_height, self.task_queue)
-                    except ImageLoadError:
+                    except (ImageLoadError, OSError):
+                        continue
+                    except Exception:
+                        report_worker_error("Folder preview image", entry.path)
                         continue
                     if not image.isNull():
                         images.append(image)

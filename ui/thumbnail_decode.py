@@ -1,13 +1,14 @@
 """Admission for thumbnail decodes shared by the grid and its folder mosaics."""
 
+from contextlib import contextmanager
 from io import BytesIO
 from threading import Condition
 
 from PIL import Image
 from PyQt6.QtCore import QRect, QSize, Qt
-from PyQt6.QtGui import QImage, QImageIOHandler, QImageReader
+from PyQt6.QtGui import QImage, QImageIOHandler
 
-from utils.image_loading import MIB, _first_frame_size
+from utils.image_loading import MIB, _first_frame_size, open_image_reader
 
 
 class ThumbnailDecodeBudget:
@@ -67,15 +68,20 @@ def _baseline_jpeg(header):
         return False
 
 
+@contextmanager
 def _prepare(path, bounds, fill, budget):
-    reader = QImageReader(path)
-    reader.setAutoTransform(False)
+    with open_image_reader(path) as (reader, source):
+        size, cost = _configure(reader, source, path, bounds, fill, budget)
+        yield reader, size, cost
+
+
+def _configure(reader, source, path, bounds, fill, budget):
     jpeg_header = None
-    if (budget and reader.format() == b"jpeg" and reader.device().pos() == 0):
-        jpeg_header = reader.device().peek(65536)
-    size = _first_frame_size(reader, path)
+    if budget and reader.format() == b"jpeg" and source.pos() == 0:
+        jpeg_header = source.peek(65536)
+    size = _first_frame_size(reader, source, path)
     if not size.isValid() or size.isEmpty():
-        return reader, size, 0
+        return size, 0
     width, height = size.width(), size.height()
     target = size.scaled(bounds, Qt.AspectRatioMode.KeepAspectRatio).expandedTo(QSize(1, 1))
     crop_pixels = 0
@@ -91,7 +97,7 @@ def _prepare(path, bounds, fill, budget):
         target = bounds
     reader.setScaledSize(target)
     if budget is None:
-        return reader, size, 0
+        return size, 0
     depth = QImage.toPixelFormat(reader.imageFormat()).bitsPerPixel()
     bytes_per_pixel = max(4, (depth + 7) // 8)
     source_bytes = (width * height + crop_pixels) * bytes_per_pixel
@@ -105,28 +111,30 @@ def _prepare(path, bounds, fill, budget):
             divisor *= 2
         source_bytes = ((width + divisor - 1) // divisor
                         * ((height + divisor - 1) // divisor) * bytes_per_pixel)
-    return reader, size, source_bytes + target.width() * target.height() * bytes_per_pixel
+    return size, source_bytes + target.width() * target.height() * bytes_per_pixel
 
 
 def read_scaled_thumbnail(path, bounds, *, fill=False, queue=None):
     budget = queue.decode_budget if queue else None
     while queue is None or queue.running:
-        reader, size, cost = _prepare(path, bounds, fill, budget)
-        if size.isEmpty() or not budget:
-            return size, QImage() if size.isEmpty() else reader.read()
-        reopen = not budget.acquire(cost, queue, wait=False)
-        if reopen:
-            reader.setFileName("")  # Don't hold a Windows file lock while waiting.
-            if not budget.acquire(cost, queue):
-                return size, QImage()
+        with _prepare(path, bounds, fill, budget) as (reader, size, cost):
+            if size.isEmpty() or not budget:
+                return size, QImage() if size.isEmpty() else reader.read()
+            if budget.acquire(cost, queue, wait=False):
+                try:
+                    return size, reader.read() if queue.running else QImage()
+                finally:
+                    budget.release(cost)
+        # The first reader and its Windows handle are closed before this wait.
+        if not budget.acquire(cost, queue):
+            return size, QImage()
         try:
-            if reopen:
-                if not queue.running:
-                    return size, QImage()
-                reader, size, updated_cost = _prepare(path, bounds, fill, budget)
+            if not queue.running:
+                return size, QImage()
+            with _prepare(path, bounds, fill, budget) as (reader, size, updated_cost):
                 if updated_cost > cost:
                     continue  # The file changed. Reserve for its new dimensions.
-            return size, reader.read() if queue.running and not size.isEmpty() else QImage()
+                return size, reader.read() if queue.running and not size.isEmpty() else QImage()
         finally:
             budget.release(cost)
     return QSize(), QImage()

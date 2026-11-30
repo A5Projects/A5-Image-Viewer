@@ -127,20 +127,40 @@ class ThumbnailDecodeBudgetTests(unittest.TestCase):
         for path in (baseline, progressive):
             Image.new("RGB", (512, 512), "blue").save(path, progressive=path == progressive)
         for path in (baseline, progressive):
-            reader, _, cost = _prepare(path, QSize(100, 100), False, budget)
-            reader.setFileName("")
-            if path == baseline:
-                self.assertLessEqual(2 * cost, budget.byte_limit)
-            else:
-                self.assertGreater(cost, budget.byte_limit)
+            with _prepare(path, QSize(100, 100), False, budget) as (_, _, cost):
+                if path == baseline:
+                    self.assertLessEqual(2 * cost, budget.byte_limit)
+                else:
+                    self.assertGreater(cost, budget.byte_limit)
             self.assertFalse(_read_thumbnail_image(path, 100, queue)[1].isNull())
         png = str(self.folder / "16-bit.png")
         source = QImage(512, 512, QImage.Format.Format_RGBA64)
         source.fill(0)
         self.assertTrue(source.save(png))
-        reader, _, cost = _prepare(png, QSize(100, 100), False, budget)
-        reader.setFileName("")
-        self.assertGreaterEqual(cost, 512 * 512 * 8)
+        with _prepare(png, QSize(100, 100), False, budget) as (_, _, cost):
+            self.assertGreaterEqual(cost, 512 * 512 * 8)
+
+    def test_parallel_jpeg_and_gif_probes_use_owned_devices(self):
+        from utils.image_loading import read_full_image
+
+        paths = [str(self.folder / name) for name in ("a.jpg", "b.gif")]
+        for path in paths:
+            Image.new("RGB", (80, 60), "red").save(path)
+        queue = FolderPreviewQueue([], ThumbnailDecodeBudget(8, 64 * MIB))
+        def decode(i):
+            path = paths[i % 2]
+            if i % 3 == 0:
+                return read_full_image(path)
+            if i % 3 == 1:
+                return _read_thumbnail_image(path, 40, queue)[1]
+            return _read_folder_preview_image(path, 40, 40, queue)
+
+        with patch.object(QImageReader, "device", side_effect=RuntimeError("borrowed QFile deleted")), \
+                ThreadPoolExecutor(max_workers=8) as pool:
+            images = list(pool.map(decode, range(48)))
+        self.assertTrue(all(not image.isNull() for image in images))
+        for path in paths:
+            os.rename(path, path + ".renamed")
 
     def test_destroying_view_stops_live_queues_before_the_pool_is_destroyed(self):
         Image.new("RGB", (20, 20)).save(self.folder / "image.png")

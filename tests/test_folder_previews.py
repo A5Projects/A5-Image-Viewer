@@ -2,6 +2,8 @@ import os
 import tempfile
 import time
 import unittest
+from threading import Event
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -10,6 +12,7 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
 from ui.thumbnail_view import FolderPreviewQueue, FolderPreviewWorker, ThumbnailView
+from utils import worker_errors
 
 
 class FolderPreviewTests(unittest.TestCase):
@@ -80,6 +83,47 @@ class FolderPreviewTests(unittest.TestCase):
             finally:
                 view.shutdown()
                 view.close()
+
+    def test_switch_while_mosaic_reader_fails(self):
+        from ui.thumbnail_view import _read_folder_preview_image
+
+        with tempfile.TemporaryDirectory() as root:
+            first, second = (os.path.join(root, name) for name in ("first", "second"))
+            old, new = (os.path.join(parent, "child") for parent in (first, second))
+            for child in (old, new):
+                os.makedirs(child)
+                Image.new("RGB", (30, 20), "blue").save(os.path.join(child, "image.png"))
+            reading, release = Event(), Event()
+
+            def read_tile(path, *args):
+                if os.path.dirname(path) == old:
+                    reading.set()
+                    release.wait(5)
+                    raise RuntimeError("interrupted tile in test")
+                return _read_folder_preview_image(path, *args)
+
+            view = ThumbnailView()
+            with patch("ui.thumbnail_view._read_folder_preview_image", side_effect=read_tile), \
+                    patch.object(worker_errors, "default_disk_cache_dir", return_value=root), \
+                    patch.object(worker_errors, "_reported", set()), \
+                    patch.object(worker_errors, "_log_path", None), \
+                    patch("sys.excepthook") as escaped:
+                try:
+                    view.load_folder(first)
+                    self.assertTrue(reading.wait(5))
+                    view.load_folder(second)
+                    release.set()
+                    deadline = time.monotonic() + 5
+                    while new not in view.thumbnail_cache and time.monotonic() < deadline:
+                        QTest.qWait(20)
+                    self.assertIn(new, view.thumbnail_cache)
+                    self.assertNotIn(old, view.thumbnail_cache)
+                    self.assertIn("interrupted tile in test", worker_errors._log_path.read_text("utf-8"))
+                    escaped.assert_not_called()
+                finally:
+                    release.set()
+                    view.shutdown()
+                    view.close()
 
 
 if __name__ == "__main__":

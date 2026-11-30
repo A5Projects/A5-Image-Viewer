@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-11-30 — v1.0.0-20261130
+
+- Fixed a file lifetime issue when reading image headers concurrently. It could
+  close the browser while subfolder previews were loading during navigation.
+- An unexpected error while building a subfolder preview can now be skipped
+  without closing the browser. Background scan and thumbnail failures also have
+  a local diagnostic log in `%LOCALAPPDATA%\A5ImageViewer\logs`.
+
 ## 2026-11-27 — v1.0.0-20261127
 
 - Added horizontal two-finger swipe Back/Forward navigation over thumbnails,
