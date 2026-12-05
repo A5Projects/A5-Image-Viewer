@@ -12,7 +12,7 @@ from ui.crop_board import ResizableRectItem
 from utils.file_ops import (
     get_fullscreen_hud_visible, set_fullscreen_hud_visible,
     get_slideshow_mode, set_slideshow_mode as save_slideshow_mode,
-    get_viewer_default_mode, get_viewer_state, set_viewer_state,
+    get_viewer_default_mode, get_viewer_default_zoom, get_viewer_state, set_viewer_state,
 )
 
 
@@ -32,9 +32,30 @@ class FullscreenImageViewer(ImageViewer):
         self.right_dragged = False
 
     def set_pixmap(self, pixmap):
-        self.zoom_mode = "fit"
+        self.zoom_mode = get_viewer_default_zoom()
         self.clear_selection()
         super().set_pixmap(pixmap)
+        self.centerOn(self.pixmap_item)
+
+    def apply_auto_zoom(self):
+        mode = getattr(self, "zoom_mode", "fit")
+        if mode == "manual" or self.pixmap_item.pixmap().isNull():
+            return
+        if mode == "fit":
+            self.fit_to_window()
+            return
+        # Compare with the space available without scrollbars left by the last image.
+        bounds = self.pixmap_item.boundingRect()
+        available = self.maximumViewportSize()
+        fits = bounds.width() <= available.width() and bounds.height() <= available.height()
+        if (mode == "fit_large" and not fits) or (mode == "fit_small" and fits):
+            super().fit_to_window()
+            # fitInView reserves a small margin even for an exact-size image.
+            if mode == "fit_small" and self.transform().m11() < 1:
+                super().actual_size()
+        elif not self.transform().isIdentity():
+            super().actual_size()
+        self._update_selection_handles()
 
     def clear_image(self):
         self.clear_selection()
@@ -219,9 +240,7 @@ class FullscreenImageViewer(ImageViewer):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if getattr(self, "zoom_mode", "fit") == "fit":
-            self.fit_to_window()
-        self._update_selection_handles()
+        self.apply_auto_zoom()
 
 class FullScreenViewer(QDialog):
     SLIDESHOW_INTERVAL_MS = 3000
@@ -332,7 +351,7 @@ class FullScreenViewer(QDialog):
                 self.showMaximized()
             else:
                 self.showNormal()
-        if self.viewer.zoom_mode == "manual":
+        if self.viewer.zoom_mode == "manual" or self.viewer.transform().isIdentity():
             self.viewer.centerOn(center)
         self.window_state["mode"] = mode
         self.window_state["last_screen"] = screen.name()
@@ -513,8 +532,8 @@ class FullScreenViewer(QDialog):
         self.refocus()
 
     def fit_after_fullscreen_show(self):
-        if self.isVisible() and self.viewer.zoom_mode == "fit" and not self.viewer.pixmap_item.pixmap().isNull():
-            self.viewer.fit_to_window()
+        if self.isVisible():
+            self.viewer.apply_auto_zoom()
 
     def update_hud_from_pixmap(self, pixmap):
         if pixmap is not None and not pixmap.isNull():

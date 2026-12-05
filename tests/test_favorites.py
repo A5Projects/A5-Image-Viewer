@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -76,6 +77,35 @@ class FavoriteDisplayNameTests(unittest.TestCase):
             window.thumbnail_view.shutdown()
             window.crop_prefetch_service.shutdown()
             window.close()
+
+    def test_default_shortcuts_remember_independent_orders_across_windows(self):
+        with patch.dict(os.environ, {"USERPROFILE": self.temp_dir.name, "HOME": self.temp_dir.name}):
+            folders = file_ops.quick_access_folders()
+            orders = [("name", True), ("date", False), ("date", True), ("type", False), ("type", True)]
+            for path in folders.values():
+                os.mkdir(path)
+            file_ops.set_startup_behavior("empty")
+            for first_open in (True, False):
+                window = MainWindow()
+                try:
+                    for row, (path, order) in enumerate(zip(folders.values(), orders)):
+                        if first_open:
+                            window.on_quick_access_clicked(window.quick_access_list.item(row))
+                            index = next(i for i in range(window.sort_combo.count())
+                                         if window.sort_combo.itemData(i) == order)
+                            window.sort_combo.setCurrentIndex(index)
+                        else:
+                            self.assertTrue(window.navigate_to_folder(path))
+                        self.assertEqual(window.sort_combo.currentData(), order)
+                        self.assertEqual(file_ops.get_favorite_sort_setting(path), order)
+                finally:
+                    window.close()
+                    window.deleteLater()
+                    self.app.processEvents()
+                if first_open:
+                    desktop = folders["Desktop"]
+                    file_ops.add_favorite_folder(desktop)
+                    file_ops.remove_favorite_folder(desktop)
 
     def test_favorite_row_uses_alias_and_full_path_tooltip(self):
         folder = os.path.join(self.temp_dir.name, "folder")

@@ -137,6 +137,28 @@ def set_viewer_default_mode(mode):
     save_config(config)
 
 
+VIEWER_ZOOM_OPTIONS = (
+    ("fit", "Fit image to window"),
+    ("original", "Original size (100%)"),
+    ("fit_small", "Fit smaller images only"),
+    ("fit_large", "Fit larger images only"),
+)
+
+
+def _viewer_zoom(value):
+    return next((key for key, _ in VIEWER_ZOOM_OPTIONS if key == value), "fit")
+
+
+def get_viewer_default_zoom():
+    return _viewer_zoom(load_config().get("viewer_default_zoom"))
+
+
+def set_viewer_default_zoom(mode):
+    config = load_config()
+    config["viewer_default_zoom"] = _viewer_zoom(mode)
+    save_config(config)
+
+
 def get_viewer_state():
     state = load_config().get("viewer_state", {})
     if not isinstance(state, dict):
@@ -234,6 +256,11 @@ def add_favorite_folder(folder_path: str):
 def _favorite_key(folder_path: str) -> str:
     return os.path.normcase(os.path.abspath(folder_path))
 
+def quick_access_folders():
+    home = os.path.expanduser("~")
+    return {name: os.path.join(home, name)
+            for name in ("Desktop", "Documents", "Downloads", "Pictures", "Videos")}
+
 def set_favorite_display_name(folder_path: str, display_name: str):
     config = load_config()
     names = config.get("favorite_display_names", {})
@@ -255,10 +282,8 @@ def set_favorite_sort_setting(folder_path: str, sort_key: str, reverse: bool):
         return
     config = load_config()
     key = _favorite_key(folder_path)
-    favorite_keys = {
-        _favorite_key(path) for path in config.get("favorite_folders", [])
-    }
-    if key not in favorite_keys:
+    shortcuts = [*config.get("favorite_folders", []), *quick_access_folders().values()]
+    if not any(_favorite_key(path) == key for path in shortcuts):
         return
     settings = config.get("favorite_sort_settings", {})
     settings[key] = {"key": sort_key, "reverse": bool(reverse)}
@@ -286,9 +311,9 @@ def remove_favorite_folder(folder_path: str):
     names = config.get("favorite_display_names", {})
     names.pop(_favorite_key(folder_path), None)
     config["favorite_display_names"] = names
-    sort_settings = config.get("favorite_sort_settings", {})
-    sort_settings.pop(_favorite_key(folder_path), None)
-    config["favorite_sort_settings"] = sort_settings
+    key = _favorite_key(folder_path)
+    if not any(_favorite_key(path) == key for path in quick_access_folders().values()):
+        config.get("favorite_sort_settings", {}).pop(key, None)
     save_config(config)
 
 def get_favorite_folders() -> List[str]:

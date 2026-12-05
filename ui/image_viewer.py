@@ -43,7 +43,10 @@ class ImageViewer(QGraphicsView):
             self.error_label.hide()
             self.pixmap_item.setPixmap(pixmap)
             self.setSceneRect(self.pixmap_item.boundingRect())
-            self.fitInView(self.pixmap_item, Qt.AspectRatioMode.KeepAspectRatio)
+            self.apply_auto_zoom()
+
+    def apply_auto_zoom(self):
+        self.fit_to_window()
 
     def clear_image(self):
         self.pixmap_item.setPixmap(QPixmap())

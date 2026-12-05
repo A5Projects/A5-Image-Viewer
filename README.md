@@ -160,6 +160,10 @@ The compact sort dropdown offers **Name ↑/↓**, **Date ↑/↓**, and **Type 
 Date ↑ is oldest first and Date ↓ is newest first. The filter field is wider
 to accommodate multiple terms.
 
+Favorites, Desktop, Documents, Downloads, Pictures, and Videos each remember
+their last sort order across restarts. The favorites list opens tall enough for
+up to 12 entries in two columns. Scroll for more or drag the divider to resize it.
+
 With the thumbnail browser focused, **Alt+letter** or **Alt+0–9** selects the
 next visible file or folder whose name starts with that character. Repeating
 the shortcut cycles through matches in the current order and wraps around.
@@ -186,6 +190,11 @@ used. Press **F11** in the image viewer (or use its context menu) to switch mode
 Windowed viewing has the standard Windows border and controls; restore it to
 resize or move it to another monitor. Its size, position, monitor, and maximized
 state are remembered. Fullscreen remains the default for existing settings.
+
+**Default image zoom** applies whenever you open or advance to an image in either
+viewer mode. Choose **Fit image to window** (default), **Original size (100%)**,
+**Fit smaller images only** to enlarge small images, or **Fit larger images only**
+to shrink images that exceed the viewing area. The other images open at 100%.
 
 In either viewer mode, **Space** advances to the next image. **Backspace** or
 the context-menu **Show in browser** action selects and scrolls to the displayed
@@ -222,9 +231,11 @@ Neither editor saves the rotation until you use its normal save controls.
 Closing **Image Adjust** with unsaved edits offers **Save**, **Discard**, and
 **Cancel**. The checkbox remembers the chosen close action for the current app
 session. Save follows the usual overwrite or save-a-copy controls. A failed or
-cancelled save keeps the editor open. Saving an adjusted PNG retains its PNG
-text, including ComfyUI's `prompt` and `workflow`. Saving to JPEG composites
-transparency onto white.
+cancelled save keeps the editor open. Crop Board and Image Adjust automatically
+keep the embedded ComfyUI prompt and workflow when saving PNG or WebP copies
+or overwriting the original. Adjust can also save a PNG as WebP with the same
+workflow and compact prompt summary as Batch Convert, or restore a WebP's
+graphs as PNG text. Saving an adjusted JPEG composites transparency onto white.
 
 Settings provides **Maximum decoded image size** under Resource Usage, defaulting
 to **1,024 MiB** (adjustable from 64 to 65,536 MiB). This is a per-image decoding

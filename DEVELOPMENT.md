@@ -352,8 +352,8 @@ commits a complete snapshot, retaining the current grid on refresh errors.
   restriction. Existing row visibility, image navigation, and Show toggles
   continue to use the same filter; there is no separate search-results model.
 - Changes in the Show popup are batched and applied after the menu closes.
-- A favorite folder can remember its sort key/direction. Non-favorites do not
-  write per-folder sort state.
+- Favorites and the five pinned folders share the same path-based sort settings.
+  Removing a pinned folder from favorites preserves its sort preference.
 - The main window title is the current directory name, or the drive name for a
   root, which helps distinguish multiple instances in the taskbar.
 - Back/forward history supports Alt+Left, Alt+Right, and mouse thumb buttons.
@@ -368,7 +368,8 @@ commits a complete snapshot, retaining the current grid on refresh errors.
   only on the thumbnail view/viewport, preserving plain-letter actions and text
   entry. Ctrl/AltGr, Meta, keypad Alt codes, and other Alt shortcuts are excluded.
 
-The left navigation area combines fixed system locations, scrolling favorites,
+The left navigation area combines fixed system locations, two-column favorites
+that grow to six rows automatically and scroll when more space is needed,
 a compact drive strip, and `QFileSystemModel` tree. The drive strip reports no
 horizontal minimum and hides rightmost drive buttons when narrow. The tree uses
 content-sized, per-pixel horizontal scrolling for deep paths, Qt's built-in icon
@@ -504,8 +505,9 @@ frameless fullscreen and a bordered, resizable window:
 - Windowed mode initially maximizes on the browser monitor. Persist normal
   geometry, maximized state, monitor name, and last mode on mode switches/close;
   restore within an available screen if the original monitor disappears.
-- `FullscreenImageViewer.zoom_mode` tracks Fit/manual zoom. Resize refits only in
-  Fit mode; manual scale and image center are preserved. New images start in Fit.
+- Each new image applies `viewer_default_zoom` against the viewer's current
+  viewport. Resizing re-evaluates automatic fit, including smaller-only and
+  larger-only. A manual zoom keeps its scale and image center.
 - Title-bar close and Alt+F4 commit the displayed browser selection through the
   existing save prompt. Escape retains its original start-selection behavior;
   Enter commits the displayed selection. All close paths honor Cancel.
@@ -594,6 +596,11 @@ and must not read or change the remembered manual destination. Both modes keep
 the source extension. Cancellation or a failed save keeps the image/selection
 and stored folder unchanged. The Ask checkbox controls overwrite confirmation
 for saving back to the source.
+
+For PNG and WebP, Crop snapshots metadata when a file becomes the displayed
+image. It seeks past the compressed pixels, including on a prefetch hit.
+`utils/crop_metadata.py` puts the original metadata alongside the newly
+encoded crop and stages the result before replacing its destination.
 
 Adjacent-image prefetch is bounded by the resource profile and a fixed 256 MiB
 per-image cap in `_read_prefetch_image`. Header dimensions are checked before
@@ -830,7 +837,7 @@ Important keys and defaults:
 | `last_folder` | empty; startup restoration |
 | `favorite_folders` | ordered full paths |
 | `favorite_display_names` | normalized path to alias map |
-| `favorite_sort_settings` | favorite path to name/date/type order |
+| `favorite_sort_settings` | normalized favorite or pinned folder path to sort key and direction |
 | `startup_behavior` | `last_used`; alternative `empty` |
 | `thumbnail_size` | `200` pixels |
 | `disk_cache_enabled` | `true`; persists canonical 256 px thumbnails to SQLite |
@@ -846,6 +853,7 @@ Important keys and defaults:
 | `disable_f1_shortcut` | `false`; About remains accessible from Settings |
 | `fullscreen_hud_visible` | `true` |
 | `viewer_default_mode` | `fullscreen`; also `windowed` or `last_used` |
+| `viewer_default_zoom` | `fit` (default), `original`, `fit_small`, or `fit_large` |
 | `viewer_state` | validated last mode, normal geometry, maximized state, window monitor, and last viewer monitor |
 | `slideshow_mode` | `ordered`; alternative `random` |
 | `quality_jpeg`, `quality_webp` | `90` |
@@ -1051,10 +1059,9 @@ Medium Dark, and Light themes.
 - Video support depends on the installed Qt Multimedia/platform codecs.
 - Animated/multi-frame editing is limited; batch transform refuses it, while
   simpler editor paths may flatten to a single frame.
-- Metadata preservation depends on the operation and output format. Image
-  Adjust preserves PNG text on PNG output. The metadata-preserving WebP
-  conversion verifies the graph and compact summary it writes. Crop Board's
-  pixmap saves have more limited metadata support.
+- Crop and Adjust preserve ComfyUI graphs on PNG and WebP saves. Adjust uses
+  Batch Convert's verified WebP writer and restores tagged WebP graphs as PNG
+  text when exporting to PNG. Crop keeps the original format and metadata chunks.
 - The portable and installer executables are unsigned, so SmartScreen warnings
   are expected.
 - Error reporting is mostly modal dialogs plus a few `print` calls. There is no

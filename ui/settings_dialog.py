@@ -10,6 +10,7 @@ from utils.file_ops import (RESOURCE_PROFILES, get_thumbnail_size, set_thumbnail
                             get_resource_settings, set_resource_settings,
                             get_ui_theme, set_ui_theme,
                             get_viewer_default_mode, set_viewer_default_mode,
+                            VIEWER_ZOOM_OPTIONS, get_viewer_default_zoom, set_viewer_default_zoom,
                             get_image_settings, set_image_settings,
                             MIN_DISK_CACHE_MB, MAX_DISK_CACHE_MB,
                             get_disk_cache_settings, set_disk_cache_settings,
@@ -64,6 +65,11 @@ class SettingsDialog(QDialog):
         self.viewer_mode_combo.addItem("Remember last used", "last_used")
         self.viewer_mode_combo.setCurrentIndex(self.viewer_mode_combo.findData(get_viewer_default_mode()))
         form_layout.addRow("Default image view:", self.viewer_mode_combo)
+        self.viewer_zoom_combo = QComboBox()
+        for key, label in VIEWER_ZOOM_OPTIONS:
+            self.viewer_zoom_combo.addItem(label, key)
+        self.viewer_zoom_combo.setCurrentIndex(self.viewer_zoom_combo.findData(get_viewer_default_zoom()))
+        form_layout.addRow("Default image zoom:", self.viewer_zoom_combo)
         image_settings = get_image_settings()
         self.smooth_check = QCheckBox("Smooth downscaling")
         self.smooth_check.setChecked(image_settings["smooth_downscaling"])
@@ -348,6 +354,7 @@ class SettingsDialog(QDialog):
         set_startup_behavior(self.startup_combo.currentData())
         set_ui_theme(new_theme)
         set_viewer_default_mode(self.viewer_mode_combo.currentData())
+        set_viewer_default_zoom(self.viewer_zoom_combo.currentData())
         set_image_settings(self.image_limit_spin.value(), self.smooth_check.isChecked())
         apply_image_loading_settings()
         new_image_settings = get_image_settings()

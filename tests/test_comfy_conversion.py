@@ -9,11 +9,14 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PIL import Image, PngImagePlugin
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QRectF
+from PyQt6.QtGui import QImage
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from ui.convert_dialog import ConvertDialog, ConvertWorker
+from ui.adjust_board import AdjustBoard
+from ui.crop_board import CropBoard
 from utils import file_ops
 
 
@@ -130,6 +133,115 @@ class ComfyConversionTests(unittest.TestCase):
                     self.assert_native_graph(exif, tag, key, value)
                     self.assertNotIn(missing_tag, exif)
                     self.assertEqual(json.loads(image.info["xmp"])["positive_prompt"], self.positive)
+
+    def test_adjust_exports_the_displayed_workflow_in_both_formats(self):
+        self.prompt["4"]["inputs"]["seed"] = 18446744073709551615
+        self.workflow["extra"] = {"custom node": self.positive + "x" * 75_000}
+        source = self.make_png("input.png", {"prompt": self.prompt, "workflow": self.workflow})
+        board = AdjustBoard(str(source))
+        self.addCleanup(board.deleteLater)
+        board.effect_checks["Invert"].setChecked(True)
+        # Replacing the disk file must not replace the displayed image's graph.
+        Image.new("RGB", (4, 4), "red").save(source)
+        webp = self.output / "edited.WEBP"
+        self.assertTrue(board.save_result_to_path(str(webp)))
+        with Image.open(webp) as result:
+            self.assert_native_graph(result.getexif(), 0x0110, "prompt", self.prompt)
+            self.assert_native_graph(result.getexif(), 0x010F, "workflow", self.workflow)
+            compact = result.info["xmp"]
+            self.assertEqual(json.loads(compact)["seed"], 18446744073709551615)
+            self.assertEqual(result.size, (18, 9))
+            self.assertEqual(result.getpixel((0, 0))[3], 128)
+        self.assertTrue(board.load_image(str(webp)))
+        self.assertTrue(board.save_auto_named_copy())
+        with Image.open(self.output / "edited_adj.WEBP") as result:
+            self.assertEqual(result.info["xmp"], compact)
+            self.assert_native_graph(result.getexif(), 0x010F, "workflow", self.workflow)
+        self.assertTrue(board.save_result_to_path(str(source)))
+        with Image.open(source) as result:
+            self.assertEqual(json.loads(result.text["prompt"]), self.prompt)
+            self.assertEqual(json.loads(result.text["workflow"]), self.workflow)
+            self.assertEqual(result.text["XML:com.adobe.xmp"].encode("utf-8"), compact)
+
+    def test_crop_copy_and_overwrite_keep_original_png_chunks_after_navigation(self):
+        plain = self.make_png("plain.png", {})
+        source = self.root / "source.PNG"
+        chunks = PngImagePlugin.PngInfo()
+        workflow = json.dumps({**self.workflow, "extra": "x" * 1_100_000}, ensure_ascii=False)
+        chunks.add_itxt("workflow", workflow, lang="ja", tkey="ワークフロー")
+        chunks.add_text("prompt", json.dumps(self.prompt), zip=True)
+        chunks.add_text("custom", "unrelated text")
+        Image.new("RGBA", (18, 9), (50, 80, 110, 128)).save(source, pnginfo=chunks)
+        board = CropBoard(str(plain), navigation_paths=[str(plain), str(source)])
+        self.addCleanup(board.deleteLater)
+        image = QImage(str(source))
+        board.prefetch_cache[str(source)] = (board._fingerprint(str(source)), image, image.sizeInBytes())
+        board.prefetch_cache_bytes = image.sizeInBytes()
+        with patch("ui.crop_board.read_full_image", side_effect=AssertionError("cache miss")):
+            self.assertTrue(board.load_image(str(source)))
+        Image.new("RGB", (3, 5), "red").save(source)
+        board.auto_name_check.setChecked(True)
+        board.overwrite_check.setChecked(False)
+        board.select_all()
+        board.view.selection_rect_item.setRect(QRectF(1, 2, 7, 4))
+        self.assertTrue(board.crop_to_file())
+        board.perform_crop_in_memory()
+        self.assertTrue(board.save_current_file())
+        for path in (source, self.root / "source_crop.PNG"):
+            with Image.open(path) as result:
+                self.assertEqual(result.size, (7, 4))
+                self.assertEqual(result.text["workflow"], workflow)
+                self.assertEqual((result.text["workflow"].lang, result.text["workflow"].tkey),
+                                 ("ja", "ワークフロー"))
+                self.assertEqual(json.loads(result.text["prompt"]), self.prompt)
+                self.assertEqual(result.text["custom"], "unrelated text")
+                self.assertEqual(result.getpixel((0, 0))[3], 128)
+        self.assertTrue(board.load_image(str(plain)))
+        board.select_all()
+        self.assertTrue(board.crop_to_file())
+        with Image.open(self.root / "plain_crop.png") as result:
+            self.assertFalse(result.text)
+
+    def test_crop_of_batch_webp_keeps_exact_exif_and_xmp_for_opaque_and_alpha(self):
+        source = self.make_png("tagged.png", {"prompt": self.prompt, "workflow": self.workflow})
+        self.convert([source], keep_comfy=True)
+        target = self.output / "tagged.webp"
+        with Image.open(target) as converted:
+            original = {key: converted.info[key] for key in ("exif", "xmp")}
+        for mode, color in (("RGB", "blue"), ("RGBA", (50, 80, 110, 80))):
+            with self.subTest(mode=mode):
+                Image.new(mode, (18, 9), color).save(target, **original)
+                board = CropBoard(str(target))
+                self.addCleanup(board.deleteLater)
+                board.overwrite_check.setChecked(False)
+                board.select_all()
+                board.view.selection_rect_item.setRect(QRectF(2, 1, 7, 5))
+                board.perform_crop_in_memory()
+                self.assertTrue(board.save_current_file())
+                with Image.open(target) as result:
+                    result.load()
+                    self.assertEqual(result.size, (7, 5))
+                    self.assertEqual({key: result.info[key] for key in original}, original)
+                    self.assertEqual(result.convert("RGBA").getpixel((0, 0))[3], 80 if mode == "RGBA" else 255)
+                    self.assert_native_graph(result.getexif(), 0x010F, "workflow", self.workflow)
+
+    def test_failed_crop_metadata_write_leaves_original_and_unsaved_edits(self):
+        source = self.make_png("input.png", {"prompt": self.prompt})
+        before = source.read_bytes()
+        board = CropBoard(str(source))
+        self.addCleanup(board.deleteLater)
+        board.overwrite_check.setChecked(False)
+        board.rotate_left()
+        saved = []
+        board.image_saved.connect(saved.append)
+        with (patch("utils.crop_metadata._write_png", side_effect=OSError("write failed")),
+              patch("ui.crop_board.QMessageBox.warning") as warning):
+            self.assertFalse(board.save_current_file())
+            warning.assert_called_once()
+        self.assertEqual(source.read_bytes(), before)
+        self.assertTrue(board.has_unsaved_changes())
+        self.assertFalse(saved)
+        self.assertFalse(list(self.root.glob(".a5-save-*")))
 
     def test_opt_out_keeps_ordinary_exif_and_omits_comfy_metadata(self):
         artist = Image.Exif()

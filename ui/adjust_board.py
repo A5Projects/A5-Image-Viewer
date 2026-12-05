@@ -2,6 +2,7 @@ import math
 import os
 from ui.about_dialog import install_about_shortcut
 from utils.atomic_output import staged_output
+from utils.comfy_webp import png_metadata, webp_metadata, save_verified_webp
 from utils.image_loading import MIB, check_image_size, read_pil_image
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGraphicsView, QGraphicsScene, 
                              QGraphicsPixmapItem, QSlider, QLabel, QPushButton, QCheckBox, 
@@ -10,7 +11,7 @@ from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGraphicsView, Q
                              QColorDialog)
 from PyQt6.QtCore import Qt, QTimer, QEvent, pyqtSignal
 from PyQt6.QtGui import QPixmap, QImage, QShortcut, QKeySequence, QColor
-from PIL import Image, ImageEnhance, ImageOps, ImageFilter, PngImagePlugin
+from PIL import Image, ImageEnhance, ImageOps, ImageFilter
 from utils.file_ops import (get_adjustment_settings, set_adjustment_settings, get_image_settings,
                             get_adjust_auto_name_copies, set_adjust_auto_name_copies,
                             get_adjust_resampling, set_adjust_resampling)
@@ -1086,13 +1087,14 @@ class AdjustBoard(QDialog):
                 background = Image.new("RGB", image.size, "white")
                 background.paste(image, mask=image.getchannel("A"))
                 image = background
-            if output_format == "PNG" and self.source_png_text:
-                png_info = PngImagePlugin.PngInfo()
-                for key, value in self.source_png_text.items():
-                    png_info.add_text(key, value)
-                options["pnginfo"] = png_info
-            with staged_output(output_path) as temp_path:
-                image.save(temp_path, **options)
+            if output_format == "WEBP":
+                options, tags = webp_metadata(self.original_pil, self.source_png_text)
+                save_verified_webp(image, output_path, 80, options, tags)
+            else:
+                if output_format == "PNG":
+                    options = png_metadata(self.original_pil, self.source_png_text)
+                with staged_output(output_path) as temp_path:
+                    image.save(temp_path, **options)
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to save image: {e}")
             return False

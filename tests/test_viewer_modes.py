@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PIL import Image
 from PyQt6.QtCore import QRect, Qt
-from PyQt6.QtGui import QKeyEvent
+from PyQt6.QtGui import QImage, QKeyEvent
 from PyQt6.QtCore import QEvent
 from PyQt6.QtWidgets import QApplication, QWidget
 
@@ -65,6 +65,62 @@ class ViewerModeTests(unittest.TestCase):
         dialog.viewer_mode_combo.setCurrentIndex(dialog.viewer_mode_combo.findData("last_used"))
         dialog.accept()
         self.assertEqual(file_ops.get_viewer_default_mode(), "last_used")
+
+    def test_default_zoom_settings_persist_only_when_accepted(self):
+        file_ops.save_config({"viewer_default_zoom": ["invalid"]})
+        self.assertEqual(file_ops.get_viewer_default_zoom(), "fit")
+        for mode in ("original", "fit_small", "fit_large", "fit"):
+            dialog = SettingsDialog()
+            dialog.viewer_zoom_combo.setCurrentIndex(dialog.viewer_zoom_combo.findData(mode))
+            dialog.accept()
+            reopened = SettingsDialog()
+            self.assertEqual(reopened.viewer_zoom_combo.currentData(), mode)
+            reopened.viewer_zoom_combo.setCurrentIndex((reopened.viewer_zoom_combo.currentIndex() + 1) % 4)
+            reopened.reject()
+            self.assertEqual(file_ops.get_viewer_default_zoom(), mode)
+
+    def test_opening_zoom_applies_to_cached_and_disk_images_in_both_view_modes(self):
+        small = QImage(36, 24, QImage.Format.Format_RGB32)
+        small.fill(Qt.GlobalColor.blue)
+        for display_mode in ("fullscreen", "windowed"):
+            file_ops.set_viewer_default_mode(display_mode)
+            for mode in ("fit", "original", "fit_small", "fit_large"):
+                with self.subTest(display=display_mode, zoom=mode):
+                    self.viewer.close()
+                    file_ops.set_viewer_default_zoom(mode)
+                    self.viewer.load_image("small.png", small)
+                    self.app.processEvents()
+                    scale = self.viewer.viewer.transform().m11()
+                    if mode in ("fit", "fit_small"):
+                        self.assertGreater(scale, 1)
+                    else:
+                        self.assertEqual(scale, 1)
+                    self.viewer.viewer.zoom_200()
+                    self.viewer.load_image(self.path)
+                    self.app.processEvents()
+                    scale = self.viewer.viewer.transform().m11()
+                    if mode in ("fit", "fit_large"):
+                        self.assertLess(scale, 1)
+                    else:
+                        self.assertEqual(scale, 1)
+
+    def test_conditional_zoom_handles_one_oversize_dimension_and_manual_override(self):
+        file_ops.set_viewer_default_mode("windowed")
+        file_ops.set_viewer_default_zoom("fit_large")
+        panorama = QImage(700, 70, QImage.Format.Format_RGB32)
+        panorama.fill(Qt.GlobalColor.blue)
+        self.viewer.load_image("wide.png", panorama)
+        self.viewer.showNormal()
+        self.viewer.resize(500, 300)
+        self.app.processEvents()
+        self.assertLess(self.viewer.viewer.transform().m11(), 1)
+        self.viewer.resize(800, 300)
+        self.app.processEvents()
+        self.assertEqual(self.viewer.viewer.transform().m11(), 1)
+        self.viewer.viewer.zoom_200()
+        self.viewer.resize(500, 300)
+        self.app.processEvents()
+        self.assertEqual(self.viewer.viewer.transform().m11(), 2)
 
     def test_windowed_opens_maximized_and_navigation_keeps_mode(self):
         file_ops.set_viewer_default_mode("windowed")

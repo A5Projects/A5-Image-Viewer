@@ -135,6 +135,30 @@ class AppearanceTests(unittest.TestCase):
         self.assertGreater(initial_rects[1].left(), initial_rects[0].left())
         self.assertEqual(initial_rects[6].left(), initial_rects[0].left())
 
+    def test_favorites_height_follows_row_count_up_to_the_scroll_threshold(self):
+        window = self.make_window(7)
+        favorites = window.favorites_list
+
+        def all_visible(rows):
+            return (favorites.height() == rows * favorites.gridSize().height() + 2 * favorites.frameWidth()
+                    and not favorites.verticalScrollBar().isVisible()
+                    and all(favorites.viewport().rect().contains(favorites.visualItemRect(favorites.item(i)))
+                            for i in range(favorites.count())))
+
+        wait_until(lambda: all_visible(4))
+        for i in range(7, 13):
+            path = os.path.join(self.temp.name, f"New {i}")
+            os.mkdir(path)
+            window.add_folder_to_favorites(path)
+        wait_until(lambda: favorites.verticalScrollBar().isVisible() and favorites.verticalScrollBar().maximum() > 0)
+        self.assertEqual(favorites.height(), 6 * favorites.gridSize().height() + 2 * favorites.frameWidth())
+        window.remove_folder_from_favorites(path)
+        wait_until(lambda: all_visible(6))
+        favorites.scrollToBottom()
+        while favorites.count() > 2:
+            window.remove_folder_from_favorites(favorites.item(0).data(Qt.ItemDataRole.UserRole))
+        wait_until(lambda: all_visible(1))
+
     def test_favorites_reflow_on_resize_and_font_change_without_losing_paths(self):
         window = self.make_window(9)
         favorites = window.favorites_list

@@ -28,7 +28,7 @@ from utils.file_ops import (copy_files as copy_files_batch, move_files as move_f
                             delete_files, add_address_folder, get_address_folders,
                             add_favorite_folder, remove_favorite_folder, get_favorite_folders,
                             get_favorite_display_name, set_favorite_display_name,
-                            get_favorite_sort_setting, set_favorite_sort_setting,
+                            get_favorite_sort_setting, set_favorite_sort_setting, quick_access_folders,
                             set_last_folder, get_last_folder, get_startup_behavior, get_thumbnail_size,
                             get_resource_settings, get_disk_cache_settings,
                             get_ui_theme, get_gif_playback_settings)
@@ -495,7 +495,8 @@ class MainWindow(QMainWindow):
         quick_lists_layout.setSpacing(0)
 
         self.quick_access_list = FolderShortcutList(pinned=True)
-        self.quick_access_list.addItems(["Desktop", "Documents", "Downloads", "Pictures", "Videos"])
+        self.quick_folders = quick_access_folders()
+        self.quick_access_list.addItems(list(self.quick_folders))
         for row in range(self.quick_access_list.count()):
             item = self.quick_access_list.item(row)
             item.setToolTip(self.quick_access_path(item.text()))
@@ -576,7 +577,9 @@ class MainWindow(QMainWindow):
         self.navigation_splitter.addWidget(quick_lists_row)
         self.navigation_splitter.setCollapsible(0, False)
         self.navigation_splitter.addWidget(tree_panel)
-        self.navigation_splitter.setSizes([150, 350])
+        self.navigation_splitter.setStretchFactor(1, 1)
+        self.quick_access_list.preferred_height_changed.connect(self.fit_folder_shortcuts)
+        self.favorites_list.preferred_height_changed.connect(self.fit_folder_shortcuts)
         tree_layout.addWidget(self.navigation_splitter)
         
         self.splitter_left.addWidget(tree_container)
@@ -1111,15 +1114,12 @@ class MainWindow(QMainWindow):
             self.navigate_to_folder(path)
 
     def quick_access_path(self, name):
-        home = os.path.expanduser("~")
-        path_map = {
-            "Desktop": os.path.join(home, "Desktop"),
-            "Documents": os.path.join(home, "Documents"),
-            "Downloads": os.path.join(home, "Downloads"),
-            "Pictures": os.path.join(home, "Pictures"),
-            "Videos": os.path.join(home, "Videos")
-        }
-        return path_map.get(name)
+        return self.quick_folders.get(name)
+
+    def fit_folder_shortcuts(self):
+        splitter = self.navigation_splitter
+        desired = splitter.widget(0).sizeHint().height()
+        splitter.setSizes([desired, max(1, sum(splitter.sizes()) - desired)])
 
     def open_new_instance(self, folder_path=None):
         try:
@@ -1157,6 +1157,7 @@ class MainWindow(QMainWindow):
             item.setData(Qt.ItemDataRole.UserRole, folder_path)
             item.setToolTip(folder_path)
             self.favorites_list.addItem(item)
+        self.favorites_list.update_cell_geometry()
 
     def favorite_display_name(self, folder_path):
         custom_name = get_favorite_display_name(folder_path)

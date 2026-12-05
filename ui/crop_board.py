@@ -14,6 +14,7 @@ from utils.file_ops import (get_crop_ask_overwrite, set_crop_ask_overwrite,
                             set_crop_auto_name_copies,
                             get_crop_output_folder, set_crop_output_folder)
 from utils.image_loading import ImageLoadError, read_full_image, MAX_PREFETCH_IMAGE_BYTES
+from utils.crop_metadata import read_crop_metadata, save_crop_pixmap
 
 
 def _read_prefetch_image(path, max_item_bytes):
@@ -792,10 +793,18 @@ class CropBoard(QDialog):
         return QIcon(pixmap)
 
     def read_pixmap(self, image_path):
+        tagged_format = os.path.splitext(image_path)[1].lower() in (".png", ".webp")
+        version = self._fingerprint(image_path) if tagged_format else None
         cached = self._take_prefetched_image(image_path)
-        if cached is not None:
-            return QPixmap.fromImage(cached)
-        return QPixmap.fromImage(read_full_image(image_path))
+        image = cached if cached is not None else read_full_image(image_path)
+        try:
+            metadata = read_crop_metadata(image_path) if tagged_format else []
+            if tagged_format and self._fingerprint(image_path) != version:
+                raise ImageLoadError("The file changed while opening. Reopen it to edit the updated image.")
+        except (OSError, ValueError) as error:
+            raise ImageLoadError(f"Unable to read image metadata: {error}") from error
+        self.source_metadata = metadata
+        return QPixmap.fromImage(image)
 
     def adjacent_path(self, image_path, direction):
         if self.navigation_paths:
@@ -1218,18 +1227,21 @@ class CropBoard(QDialog):
                 return False
             new_path = self.unique_cropped_path(folder)
             cropped = self.current_pixmap.copy(rect)
-            if cropped.save(new_path, quality=-1):
+            if self.write_pixmap(cropped, new_path):
                 if not automatic:
                     set_crop_output_folder(folder)
                 self.saved_any = True
                 self.image_saved.emit(new_path)
                 return True
-            QMessageBox.warning(
-                self,
-                "Error",
-                "Failed to save the cropped image. Make sure the destination is writable.",
-            )
         return False
+
+    def write_pixmap(self, pixmap, path):
+        try:
+            save_crop_pixmap(pixmap, path, self.source_metadata)
+        except (OSError, ValueError, OverflowError) as error:
+            QMessageBox.warning(self, "Error", f"Failed to save the cropped image: {error}")
+            return False
+        return True
 
     def unique_cropped_path(self, folder=None):
         source_folder, name = os.path.split(self.image_path)
@@ -1256,7 +1268,7 @@ class CropBoard(QDialog):
             if reply != QMessageBox.StandardButton.Yes:
                 return False
                 
-        if self.current_pixmap.save(self.image_path, quality=-1):
+        if self.write_pixmap(self.current_pixmap, self.image_path):
             self.saved_any = True
             self.original_pixmap = self.current_pixmap
             self.history.clear()
@@ -1265,7 +1277,6 @@ class CropBoard(QDialog):
                 self.accept()
             return True
 
-        QMessageBox.warning(self, "Error", "Failed to save the image. Make sure it is not read-only or unsupported.")
         return False
 
     def crop_save_next(self):

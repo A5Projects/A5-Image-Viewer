@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-05 — v1.0.0-20261205
+
+- Crop Board and Image Adjust preserve ComfyUI workflows and prompts on PNG
+  and WebP saves, including adjusted copies exported between the two formats.
+  Image Adjust also includes Batch Convert's compact prompt summary in WebP exports.
+- Favorites automatically shows up to 12 folders before scrolling. The five
+  pinned folders now remember their individual sort orders across restarts.
+- Added a default zoom for fullscreen and windowed viewing. Choose Fit,
+  original size, or fit only smaller or larger images.
+
 ## 2026-11-30 — v1.0.0-20261130
 
 - Fixed a file lifetime issue when reading image headers concurrently. It could
