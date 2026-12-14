@@ -5,14 +5,19 @@ import os
 import warnings
 from contextlib import contextmanager
 
-from PIL import Image
+from PIL import AvifImagePlugin, Image
 from PyQt6.QtCore import QFile, QSize
-from PyQt6.QtGui import QImageReader
+from PyQt6.QtGui import QColorSpace, QImage, QImageReader
 
 from utils.file_ops import get_image_settings
 
 MIB = 1024 * 1024
 MAX_PREFETCH_IMAGE_BYTES = 256 * MIB
+AVIF_SUPPORTED = AvifImagePlugin.SUPPORTED
+
+# The thumbnail pool already controls concurrency. Avoid starting a native
+# decoder thread for every logical core from each AVIF worker.
+AvifImagePlugin.DEFAULT_MAX_THREADS = 1
 
 # Pillow may allocate a GIF disposal canvas during seek(), before a caller can
 # inspect the next frame's size. Enforce the configured pixel ceiling there too.
@@ -91,9 +96,73 @@ def read_full_image(path):
                         "override and restart the application."
                     ) from error
         image = reader.read()
-        if image.isNull():
+        if not image.isNull():
+            return image
+        if not can_fallback_to_avif(reader, source):
             raise ImageLoadError(f"Unable to open image: {reader.errorString()}")
-        return image
+    with open_avif_image(path, limit) as (image, _):
+        return avif_to_qimage(image)
+
+
+def can_fallback_to_avif(reader, source):
+    if not AVIF_SUPPORTED or reader.error() != QImageReader.ImageReaderError.UnsupportedFormatError:
+        return False
+    # Inspect the container signature even when its filename ends in .jpg.
+    prefix = bytes(source.peek(12))
+    return prefix[4:8] == b"ftyp" and prefix[8:12] in (b"avif", b"avis", b"mif1", b"msf1")
+
+
+@contextmanager
+def open_avif_image(path, limit=None):
+    if limit is None:
+        limit = get_image_settings()["max_decoded_image_mb"]
+    try:
+        with open(path, "rb") as source:
+            encoded_size = os.fstat(source.fileno()).st_size
+            # Pillow gives libavif the entire compressed file at once.
+            if encoded_size > limit * MIB:
+                raise ImageLoadError(
+                    f"The AVIF file exceeds the {limit:,} MiB image loading limit. "
+                    "Increase Maximum decoded image size in Settings → Resource Usage "
+                    "to allow this file."
+                )
+            with Image.open(source, formats=("AVIF",)) as image:
+                check_image_size(image.width, image.height, limit)
+                yield image, encoded_size
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
+        raise _pillow_limit_error(limit) from error
+    except (OSError, ValueError, SyntaxError, RuntimeError) as error:
+        raise ImageLoadError(f"Unable to open AVIF image: {error}") from error
+    except MemoryError as error:
+        raise ImageLoadError("Not enough memory to decode this AVIF image.") from error
+
+
+def avif_to_qimage(image):
+    pixel_format = {
+        "L": QImage.Format.Format_Grayscale8,
+        "RGB": QImage.Format.Format_RGB888,
+        "RGBA": QImage.Format.Format_RGBA8888,
+    }.get(image.mode)
+    if pixel_format is None:
+        raise ImageLoadError(f"Unable to display {image.mode} AVIF pixels.")
+    stride = image.width * len(image.getbands())
+    # Detach from the bytes buffer before the Pillow image and file are closed.
+    decoded = QImage(image.tobytes(), image.width, image.height, stride, pixel_format).copy()
+    if decoded.isNull():
+        raise ImageLoadError("Not enough memory to display this AVIF image.")
+    if profile := image.info.get("icc_profile"):
+        color_space = QColorSpace.fromIccProfile(profile)
+        if color_space.isValid():
+            decoded.setColorSpace(color_space)
+    return decoded
+
+
+def _pillow_limit_error(limit):
+    return ImageLoadError(
+        f"This image exceeds the {limit:,} MiB decoded-image limit. "
+        "Increase Maximum decoded image size in Settings → Resource Usage, "
+        "then open the image again."
+    )
 
 
 @contextmanager
@@ -109,11 +178,7 @@ def open_limited_pil_image(path, limit):
             check_image_size(image.width, image.height, limit)
             yield image
     except (Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
-        raise ImageLoadError(
-            f"This image exceeds the {limit:,} MiB decoded-image limit. "
-            "Increase Maximum decoded image size in Settings → Resource Usage, "
-            "then open the image again."
-        ) from error
+        raise _pillow_limit_error(limit) from error
 
 
 def read_pil_image(path, *, png_text=None):

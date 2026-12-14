@@ -278,7 +278,7 @@ def get_favorite_display_name(folder_path: str) -> str:
     return names.get(_favorite_key(folder_path), "")
 
 def set_favorite_sort_setting(folder_path: str, sort_key: str, reverse: bool):
-    if sort_key not in ("name", "date", "type"):
+    if sort_key not in ("name", "date", "size", "type"):
         return
     config = load_config()
     key = _favorite_key(folder_path)
@@ -297,7 +297,7 @@ def get_favorite_sort_setting(folder_path: str):
     if not isinstance(setting, dict):
         return None
     sort_key = setting.get("key")
-    if sort_key not in ("name", "date", "type"):
+    if sort_key not in ("name", "date", "size", "type"):
         return None
     return sort_key, bool(setting.get("reverse", False))
 

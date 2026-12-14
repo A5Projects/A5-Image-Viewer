@@ -1,10 +1,10 @@
 import os
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import QSize, Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QListWidget, QPushButton, QHBoxLayout, QFileDialog,
-    QLabel, QLineEdit, QMessageBox, QGridLayout,
+    QLabel, QLineEdit, QMessageBox, QGridLayout, QListWidgetItem, QTabWidget,
 )
-from utils.file_ops import get_recent_folders
+from utils.file_ops import get_favorite_display_name, get_favorite_folders, get_recent_folders
 
 
 WINDOWS_INVALID_FILENAME_CHARS = set('<>:"/\\|?*')
@@ -167,56 +167,68 @@ class RenameDialog(QDialog):
         super().closeEvent(event)
 
 class CopyMoveDialog(QDialog):
+    _session_size = None
+
     def __init__(self, parent=None, is_move=False):
         super().__init__(parent)
         self.is_move = is_move
         self.selected_folder = None
+        self.base_folder = ""
         self.setWindowTitle("Move To..." if is_move else "Copy To...")
-        self.resize(400, 300)
-        
-        layout = QVBoxLayout(self)
-        
-        self.list_widget = QListWidget()
-        for folder in get_recent_folders():
-            self.list_widget.addItem(folder)
-        if self.list_widget.count() > 0:
-            self.list_widget.setCurrentRow(0)
-            
-        layout.addWidget(QLabel("Recent Folders:"))
-        layout.addWidget(self.list_widget)
+        self.setSizeGripEnabled(True)
 
+        layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Destination:"))
+        destination_layout = QHBoxLayout()
         self.path_edit = QLineEdit()
         self.path_edit.setPlaceholderText("Destination folder")
-        current_item = self.list_widget.currentItem()
-        if current_item:
-            self.path_edit.setText(current_item.text())
-        layout.addWidget(self.path_edit)
-        
-        btn_layout = QHBoxLayout()
+        self.path_edit.textChanged.connect(self.path_edit.setToolTip)
+        self.path_edit.returnPressed.connect(self.accept_action)
+        destination_layout.addWidget(self.path_edit, 1)
         browse_btn = QPushButton("Browse...")
         browse_btn.setAutoDefault(False)
         browse_btn.clicked.connect(self.browse_folder)
-        
+        destination_layout.addWidget(browse_btn)
+        layout.addLayout(destination_layout)
+
+        self.tabs = QTabWidget()
+        self.list_widget = self.add_folder_tab("Recent Folders", get_recent_folders())
+        self.favorites_list = self.add_folder_tab("Favorites", get_favorite_folders(), favorites=True)
+        layout.addWidget(self.tabs, 1)
+        if self.list_widget.count():
+            self.list_widget.setCurrentRow(0)
+
+        btn_layout = QHBoxLayout()
         action_btn = QPushButton("Move" if is_move else "Copy")
         action_btn.setDefault(True)
         action_btn.clicked.connect(self.accept_action)
-        
-        self.list_widget.itemDoubleClicked.connect(self.accept_action)
-        self.path_edit.returnPressed.connect(self.accept_action)
-        
         cancel_btn = QPushButton("Cancel")
         cancel_btn.clicked.connect(self.reject)
-        
-        btn_layout.addWidget(browse_btn)
         btn_layout.addStretch()
         btn_layout.addWidget(action_btn)
         btn_layout.addWidget(cancel_btn)
-        
         layout.addLayout(btn_layout)
 
-        self.list_widget.currentItemChanged.connect(self.on_recent_folder_selected)
-        
+        screen = parent.screen() if parent is not None else self.screen()
+        available = screen.availableGeometry().size() - QSize(24, 56)
+        self.resize((CopyMoveDialog._session_size or QSize(800, 440)).boundedTo(available))
+        self.path_edit.setFocus()
+
+    def add_folder_tab(self, label, folders, *, favorites=False):
+        folder_list = QListWidget()
+        folder_list.setHorizontalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        folder_list.setTextElideMode(Qt.TextElideMode.ElideNone)
+        for folder in folders:
+            alias = get_favorite_display_name(folder) if favorites else ""
+            item = QListWidgetItem(f"{alias}  —  {folder}" if alias else folder, folder_list)
+            item.setData(Qt.ItemDataRole.UserRole, folder)
+            item.setToolTip(folder)
+        folder_list.currentItemChanged.connect(self.select_folder)
+        folder_list.itemClicked.connect(self.select_folder)
+        folder_list.itemDoubleClicked.connect(self.accept_folder)
+        self.tabs.addTab(folder_list, label)
+        return folder_list
+
     def browse_folder(self):
         start_folder = self.current_folder_text()
         folder = QFileDialog.getExistingDirectory(self, "Select Directory", start_folder)
@@ -231,26 +243,24 @@ class CopyMoveDialog(QDialog):
         self.selected_folder = folder
         self.accept()
 
-    def on_recent_folder_selected(self, current, previous):
-        if current:
-            self.path_edit.setText(current.text())
+    def select_folder(self, item, previous=None):
+        if item is not None:
+            self.base_folder = item.data(Qt.ItemDataRole.UserRole)
+            self.path_edit.setText(self.base_folder)
+
+    def accept_folder(self, item):
+        self.select_folder(item)
+        self.accept_action()
 
     def current_folder_text(self):
-        text = self.path_edit.text().strip()
-        if text:
-            return text
-        item = self.list_widget.currentItem()
-        if item:
-            return item.text()
-        return ""
+        return self.path_edit.text().strip() or self.base_folder
 
     def resolved_folder_text(self):
         text = os.path.expandvars(os.path.expanduser(self.current_folder_text()))
         if not text:
             return ""
 
-        item = self.list_widget.currentItem()
-        base_folder = item.text() if item else os.getcwd()
+        base_folder = self.base_folder or os.getcwd()
         drive, _ = os.path.splitdrive(text)
         if text[:1] in ("\\", "/") and not text.startswith(("\\\\", "//")) and not drive:
             return os.path.normpath(base_folder + text)
@@ -259,3 +269,7 @@ class CopyMoveDialog(QDialog):
             return os.path.normpath(text)
 
         return os.path.normpath(os.path.join(base_folder, text))
+
+    def done(self, result):
+        CopyMoveDialog._session_size = self.size()
+        super().done(result)

@@ -17,7 +17,7 @@ from ui.thumbnail_history import (
 )
 from ui.thumbnail_decode import ThumbnailDecodeBudget, read_scaled_thumbnail
 from ui.gif_playback import GifPlayback
-from utils.image_loading import ImageLoadError
+from utils.image_loading import AVIF_SUPPORTED, ImageLoadError
 from utils.worker_errors import report_worker_error
 
 PATH_ROLE = Qt.ItemDataRole.UserRole
@@ -163,6 +163,8 @@ def scan_folder(folder_path, sort_key, reverse, supported_formats, video_formats
     folders.sort(key=lambda item: item[1].lower())
     if sort_key == "date":
         non_folders.sort(key=lambda item: (item[3], item[1].lower()), reverse=reverse)
+    elif sort_key == "size":
+        non_folders.sort(key=lambda item: (item[5], item[1].lower()), reverse=reverse)
     elif sort_key == "type":
         non_folders.sort(key=lambda item: (item[2], item[1].lower()), reverse=reverse)
     else:
@@ -1887,6 +1889,8 @@ class ThumbnailView(QListView):
             "jpg", "jpeg", "png", "bmp", "webp", "gif", "tif", "tiff",
             "pdf",
         }
+        if AVIF_SUPPORTED:
+            formats.add("avif")
         for fmt in QImageReader.supportedImageFormats():
             try:
                 formats.add(bytes(fmt).decode("ascii").lower())

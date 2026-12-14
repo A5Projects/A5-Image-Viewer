@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-14 — v1.0.0-20261214
+
+- The thumbnail right-click menu offers Create New Folder and Sort by, even
+  in an empty folder. Both the menu and toolbar can sort by file size.
+- Added AVIF viewing and thumbnails, including AVIF files named `.jpg`.
+- Copy To and Move To open wider, share a remembered size for the session, and
+  offer a Favorites tab alongside recent destinations.
+
 ## 2026-12-05 — v1.0.0-20261205
 
 - Crop Board and Image Adjust preserve ComfyUI workflows and prompts on PNG

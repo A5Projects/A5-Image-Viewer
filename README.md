@@ -22,6 +22,7 @@ nonetheless into a personal best-of, but only under that guiding rule.
 - Basic file-manager options: rename, create a folder, and open in Explorer.
 - Fast copying options: Copy To, Move To, remembered paths, visual conflict and
   renaming dialogs, automatic renaming, clipboard operations, and drag and drop.
+- AVIF viewing and thumbnails, including AVIF images saved with a `.jpg` filename.
 - Single-key shortcuts, shown in the context menus and the About (F1); Hold ALT to bypass them and jump to the letter instead. 
 - A fast and efficient Crop Board for cropping many images quickly. Its internal
   behavior and UI are very much based on my priorities.
@@ -156,9 +157,10 @@ view; enabled folders remain visible for navigation. Clear the field to show
 all files allowed by the Show options.
 Filtering also narrows the thumbnail selection. Delete, clipboard actions, and
 batch operations act on the selected items that are visible in the browser.
-The compact sort dropdown offers **Name ↑/↓**, **Date ↑/↓**, and **Type ↑/↓**;
-Date ↑ is oldest first and Date ↓ is newest first. The filter field is wider
-to accommodate multiple terms.
+Sort by name, date, file size, or type from the toolbar or the thumbnail
+right-click menu. **Date ↑** shows oldest first and **Size ↑** shows smallest
+first. Right-clicking the thumbnail view also offers **Create New Folder**,
+including in empty folders.
 
 Favorites, Desktop, Documents, Downloads, Pictures, and Videos each remember
 their last sort order across restarts. The favorites list opens tall enough for
@@ -180,6 +182,11 @@ bar remembers and how many destinations **Copy To** and **Move To** share.
 Both default to 30. Lowering a limit keeps the most recently used folders.
 The address dropdown also remembers offline folders. A5 checks availability
 when you open a saved path, so disconnected drives do not delay loading the list.
+
+**Copy To** and **Move To** have **Recent Folders** and **Favorites** tabs. Pick
+a folder to fill the destination, or double-click it to confirm. Hover over a
+long destination to see its full path. The dialogs share the last size you
+set while A5 is running.
 
 Renaming briefly retries if an image reader still has the file open. The Rename
 window stays responsive, and Cancel stops further attempts. Name collisions keep

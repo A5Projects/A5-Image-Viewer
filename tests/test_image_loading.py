@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PIL import Image
+from PIL import AvifImagePlugin, Image
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QImageReader, QPixmap
 from PyQt6.QtWidgets import QApplication, QWidget
@@ -15,6 +15,8 @@ from ui.crop_board import CropBoard, _read_prefetch_image
 from ui.fullscreen_viewer import FullscreenImageViewer
 from ui.image_viewer import ImageViewer
 from ui.settings_dialog import SettingsDialog
+from ui.thumbnail_decode import ThumbnailDecodeBudget, read_scaled_thumbnail
+from ui.thumbnail_view import FolderPreviewQueue
 from utils import file_ops, image_loading
 from utils.image_loading import ImageLoadError, MIB, read_full_image, read_pil_image
 
@@ -136,6 +138,61 @@ class ImageLoadingTests(unittest.TestCase):
                 loader(self.path)
             self.assertIn("Unable to open image", str(caught.exception))
             self.assertNotIn("Increase Maximum", str(caught.exception))
+
+    @unittest.skipUnless(image_loading.AVIF_SUPPORTED, "Pillow AVIF support")
+    def test_avif_content_with_jpeg_extension_loads_in_viewer_and_thumbnails(self):
+        source = os.path.join(self.temp.name, "avif-saved-as.jpg")
+        Image.new("RGBA", (90, 60), (60, 130, 210, 120)).save(source, "AVIF", max_threads=1)
+        viewer = ImageViewer()
+        self.addCleanup(viewer.close)
+        self.assertTrue(viewer.load_image(source), viewer.last_error)
+        pixels = viewer.pixmap_item.pixmap().toImage()
+        self.assertEqual(pixels.size(), QSize(90, 60))
+        self.assertEqual(pixels.pixelColor(20, 20).alpha(), 120)
+
+        budget = ThumbnailDecodeBudget(2, 16 * MIB)
+        queue = FolderPreviewQueue([source], budget)
+        size, thumbnail = read_scaled_thumbnail(source, QSize(30, 30), queue=queue)
+        self.assertEqual(size, pixels.size())
+        self.assertEqual(thumbnail.size(), QSize(30, 20))
+        self.assertEqual(thumbnail.pixelColor(10, 10).alpha(), 120)
+        _, tile = read_scaled_thumbnail(source, QSize(25, 30), fill=True, queue=queue)
+        self.assertEqual(tile.size(), QSize(25, 30))
+        self.assertEqual(budget.active, 0)
+        os.rename(source, source + ".renamed")
+
+    @unittest.skipUnless(image_loading.AVIF_SUPPORTED, "Pillow AVIF support")
+    def test_avif_respects_decode_limit_before_loading_pixels(self):
+        source = os.path.join(self.temp.name, "large.avif")
+        Image.new("RGB", (640, 512), "blue").save(source, max_threads=1)
+        with (self.small_limit(1),
+              patch.object(AvifImagePlugin.AvifImageFile, "load") as load,
+              self.assertRaisesRegex(ImageLoadError, "1 MiB")):
+            read_full_image(source)
+        load.assert_not_called()
+        self.assertEqual(read_full_image(source).size(), QSize(640, 512))
+
+    @unittest.skipUnless(image_loading.AVIF_SUPPORTED, "Pillow AVIF support")
+    def test_grayscale_avif_preserves_pixel_values(self):
+        source = os.path.join(self.temp.name, "gray.avif")
+        Image.new("L", (53, 32), 120).save(source, max_threads=1)
+        with Image.open(source) as image:
+            expected = image.convert("RGB").getpixel((25, 16))
+        converted = read_full_image(source)
+        self.assertEqual(converted.size(), QSize(53, 32))
+        self.assertEqual(converted.pixelColor(25, 16).getRgb(), (*expected, 255))
+
+    @unittest.skipUnless(image_loading.AVIF_SUPPORTED, "Pillow AVIF support")
+    def test_truncated_avif_frame_uses_viewer_error_path(self):
+        source = os.path.join(self.temp.name, "truncated.jpg")
+        Image.new("RGB", (48, 32), "green").save(source, "AVIF", max_threads=1)
+        viewer = ImageViewer()
+        self.addCleanup(viewer.close)
+        # The AVIF header can be readable even though frame decoding fails.
+        with patch.object(AvifImagePlugin.AvifImageFile, "load",
+                          side_effect=SyntaxError("Truncated data")):
+            self.assertFalse(viewer.load_image(source))
+        self.assertIn("Truncated data", viewer.last_error)
 
     def test_failed_viewer_load_clears_old_image_and_recovers(self):
         view = ImageViewer()

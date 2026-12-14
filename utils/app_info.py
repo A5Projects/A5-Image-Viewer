@@ -2,8 +2,8 @@ from pathlib import Path
 
 APP_NAME = "A5 Image Viewer"
 APP_VERSION = "1.0.0"
-RELEASE_DATE = "2026-12-05"
-RELEASE_TAG = "v1.0.0-20261205"
+RELEASE_DATE = "2026-12-14"
+RELEASE_TAG = "v1.0.0-20261214"
 GITHUB_URL = "https://github.com/A5Projects/A5-Image-Viewer"
 
 

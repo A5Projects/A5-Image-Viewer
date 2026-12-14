@@ -340,11 +340,13 @@ request supersedes earlier scans. The GUI prepares new rows in batches and
 commits a complete snapshot, retaining the current grid on refresh errors.
 
 - Folders are always sorted A-Z and placed before files.
-- Sort labels use Name/Date/Type with ↑/↓ for ascending/descending. The closed
+- Sort labels use Name/Date/Size/Type with ↑/↓ for ascending/descending. The closed
   combo sizes to its contents; the popup includes extra space for its checkmark
   column so no label is elided. The filter is 50% wider than its previous
   natural width (previously capped at 170 logical pixels).
-- Images/videos/PDFs use the selected name, date, or type ordering.
+- Files use the selected sort order. Size uses the file's byte count.
+- The thumbnail context menu uses the toolbar's sort options and adds folder
+  actions even when no item is selected.
 - The text filter applies to files; enabled folders remain visible for
   navigation. Whitespace-separated terms are ANDed as case-insensitive literal
   substrings of the filename (including its extension), in any order. Terms
@@ -464,6 +466,11 @@ The browser recognizes:
 
 - Explicit images: JPG/JPEG, PNG, BMP, WebP, GIF, TIFF, and additional formats
   reported by `QImageReader`.
+- Pillow supplies AVIF viewing when the Qt reader lacks a codec. The fallback
+  identifies the file by its header, so an AVIF named `.jpg` also loads.
+  Thumbnails and folder mosaics use the shared decode budget. AVIF decodes
+  its first frame at full resolution before scaling and uses one codec thread
+  per reader to stay within the browser's worker limits.
 - PDF as a separate visible category. Internally it still has kind `image`, so
   code must also inspect `EXT_ROLE` or the extension.
 - Videos: MP4, M4V, MOV, WebM, MKV, AVI, and WMV.
@@ -739,7 +746,11 @@ still match disk. Otherwise cancellation preserves the original path.
 
 There are two related transfer paths:
 
-1. Copy To/Move To dialogs call `TransferCoordinator`. Preflight checks happen
+1. Copy To/Move To share a resizable dialog with separate recent and favorite
+   folder tabs. Each tab puts the full path in the destination field. Relative
+   paths resolve against the last selected list entry. Both dialogs share a
+   process-local size, clamped to the available screen space on open.
+   The dialogs call `TransferCoordinator`. Preflight checks happen
    in up to two daemon threads so a slow disk or network share does not block
    image navigation. Plans are resolved in queue order. Conflicts open one
    application-modal comparison dialog with source/destination previews and

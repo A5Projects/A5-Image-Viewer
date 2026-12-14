@@ -20,9 +20,10 @@ from ui.crop_board import CropBoard, CropPrefetchService
 from ui.fullscreen_viewer import FullScreenViewer
 from ui.settings_dialog import SettingsDialog
 from ui.convert_dialog import ConvertDialog
-from ui.batch_operations import BatchRenameDialog, BatchRotateDialog, rename_with_sharing_retry
+from ui.batch_operations import (BatchRenameDialog, BatchRotateDialog, rename_with_sharing_retry,
+                                 validate_windows_filename)
 from ui.transfer_conflicts import TransferCoordinator
-from PyQt6.QtGui import QShortcut, QKeySequence, QAction, QIcon, QPixmap, QPainter, QColor, QPen, QFont, QPolygonF, QDesktopServices, QImageReader, QImage, QStandardItem
+from PyQt6.QtGui import QShortcut, QKeySequence, QAction, QActionGroup, QIcon, QPixmap, QPainter, QColor, QPen, QFont, QPolygonF, QDesktopServices, QImageReader, QImage, QStandardItem
 from utils.file_ops import (copy_files as copy_files_batch, move_files as move_files_batch,
                             copy_file_pairs, move_file_pairs,
                             delete_files, add_address_folder, get_address_folders,
@@ -416,6 +417,8 @@ class MainWindow(QMainWindow):
             ("Name ↓", ("name", True), "Name: Z–A"),
             ("Date ↑", ("date", False), "Date: oldest first"),
             ("Date ↓", ("date", True), "Date: newest first"),
+            ("Size ↑", ("size", False), "Size: smallest first"),
+            ("Size ↓", ("size", True), "Size: largest first"),
             ("Type ↑", ("type", False), "Type: A–Z"),
             ("Type ↓", ("type", True), "Type: Z–A"),
         ):
@@ -1255,25 +1258,27 @@ class MainWindow(QMainWindow):
         menu.exec(self.tree_view.viewport().mapToGlobal(pos))
 
     def create_folder_in_current_folder(self):
-        if not self.current_folder_path or not os.path.isdir(self.current_folder_path):
+        parent_folder = self.current_folder_path
+        if not parent_folder or not os.path.isdir(parent_folder):
             return
         name, ok = QInputDialog.getText(self, "Create Folder", "Folder name:")
         if not ok:
             return
-        name = name.strip().replace("/", "").replace("\\", "")
-        if not name:
+        name = name.strip()
+        if validate_windows_filename(name):
             QMessageBox.warning(self, "Create Folder", "Invalid folder name.")
             return
-        folder_path = os.path.join(self.current_folder_path, name)
-        if os.path.exists(folder_path):
+        folder_path = os.path.join(parent_folder, name)
+        try:
+            os.mkdir(folder_path)
+        except FileExistsError:
             QMessageBox.warning(self, "Create Folder", "A file or folder with that name already exists.")
             return
-        try:
-            os.makedirs(folder_path)
         except OSError as e:
             QMessageBox.warning(self, "Create Folder", f"Failed to create folder:\n\n{e}")
             return
-        self.add_thumbnail_paths([folder_path], keep_selection_path=folder_path)
+        if self.current_folder_path == parent_folder:
+            self.add_thumbnail_paths([folder_path], keep_selection_path=folder_path)
 
     def copy_dropped_files_to_current_folder(self, paths):
         if not self.current_folder_path or not os.path.isdir(self.current_folder_path):
@@ -2827,7 +2832,12 @@ class MainWindow(QMainWindow):
         _, ext = os.path.splitext(name)
         ext = ext[1:].lower()
         item.setData(ext, EXT_ROLE)
+        previous_size = item.data(SIZE_ROLE)
         self.update_thumbnail_file_stats(item, file_path)
+        if self.sort_key == "size" and previous_size != item.data(SIZE_ROLE):
+            self.sort_thumbnail_items()
+            self.thumbnail_view.apply_filter()
+            self.thumbnail_view.sync_worker_records()
         self.thumbnail_view.request_thumbnail_refresh(file_path)
         self.update_status_bar()
 
@@ -2912,7 +2922,7 @@ class MainWindow(QMainWindow):
             else:
                 if new_items:
                     model.invisibleRootItem().appendRows(new_items)
-                if new_items or self.sort_key == "date":
+                if new_items or self.sort_key in ("date", "size"):
                     self.sort_thumbnail_items()
             self.thumbnail_view.apply_filter()
             self.thumbnail_view.sync_worker_records()
@@ -3063,6 +3073,8 @@ class MainWindow(QMainWindow):
             return name
         if self.sort_key == "date":
             return (item.data(MODIFIED_ROLE) or 0, name)
+        if self.sort_key == "size":
+            return (item.data(SIZE_ROLE) or 0, name)
         if self.sort_key == "type":
             return (item.data(EXT_ROLE) or "", name)
         return name
@@ -3184,7 +3196,7 @@ class MainWindow(QMainWindow):
             if item is not None:
                 self.update_thumbnail_file_stats(item, file_path)
 
-        if self.sort_key == "date":
+        if self.sort_key in ("date", "size"):
             self.sort_thumbnail_items()
             self.thumbnail_view.apply_filter()
             self.thumbnail_view.sync_worker_records()
@@ -3381,6 +3393,8 @@ class MainWindow(QMainWindow):
             self.fullscreen_start_path = new_path
         if self.fullscreen_viewer.current_image_path == old_path:
             self.fullscreen_viewer.set_current_image_path(new_path)
+        if self.sort_key == "size":
+            self.sort_thumbnail_items()
         self.thumbnail_view.sync_worker_records()
         if kind == "video":
             self.thumbnail_view.request_video_thumbnails([new_path])
@@ -3439,6 +3453,8 @@ class MainWindow(QMainWindow):
         return False
 
     def show_thumbnail_context_menu(self, pos):
+        if not self.current_folder_path:
+            return
         index = self.thumbnail_view.indexAt(pos)
         if index.isValid():
             selection = self.thumbnail_view.selectionModel()
@@ -3448,12 +3464,29 @@ class MainWindow(QMainWindow):
             if self.thumbnail_view.currentIndex() != index:
                 return
 
-        if not self.current_image_path:
-            return
-            
         menu = QMenu(self)
-        
+        menu.addAction("Create New Folder...", self.create_folder_in_current_folder)
+        sort_menu = menu.addMenu("Sort by")
+        sort_group = QActionGroup(sort_menu)
+        for index in range(self.sort_combo.count()):
+            action = sort_menu.addAction(self.sort_combo.itemText(index))
+            action.setCheckable(True)
+            action.setChecked(index == self.sort_combo.currentIndex())
+            sort_group.addAction(action)
+            action.triggered.connect(lambda checked=False, i=index: self.sort_combo.setCurrentIndex(i))
 
+        if self.current_image_path:
+            menu.addSeparator()
+            self.add_thumbnail_item_actions(menu)
+
+        menu.addSeparator()
+        menu.addAction("Paste (Ctrl+V)", self.paste_from_clipboard)
+        menu.addSeparator()
+        menu.addAction("Refresh (F5)", self.refresh_folder)
+        menu.addAction("Rebuild thumbnails (Ctrl+F5)").triggered.connect(lambda: self.refresh_folder(force=True))
+        menu.exec(self.thumbnail_view.viewport().mapToGlobal(pos))
+
+    def add_thumbnail_item_actions(self, menu):
         if self.current_item_kind == "folder":
             folder_path = self.current_image_path
             open_action = QAction("Open in File Explorer", self)
@@ -3473,11 +3506,6 @@ class MainWindow(QMainWindow):
         convert_action = QAction("Batch Convert...", self)
         convert_action.triggered.connect(self.open_convert_dialog)
         menu.addAction(convert_action)
-        menu.addSeparator()
-
-        new_folder_action = QAction("Create New Folder...", self)
-        new_folder_action.triggered.connect(self.create_folder_in_current_folder)
-        menu.addAction(new_folder_action)
         menu.addSeparator()
 
         copy_action = QAction("Copy To... (C)", self)
@@ -3548,20 +3576,6 @@ class MainWindow(QMainWindow):
         cut_clip_action = QAction("Cut (Ctrl+X)", self)
         cut_clip_action.triggered.connect(self.cut_to_clipboard)
         menu.addAction(cut_clip_action)
-
-        paste_clip_action = QAction("Paste (Ctrl+V)", self)
-        paste_clip_action.triggered.connect(self.paste_from_clipboard)
-        menu.addAction(paste_clip_action)
-        
-        menu.addSeparator()
-        
-        refresh_action = QAction("Refresh (F5)", self)
-        refresh_action.triggered.connect(self.refresh_folder)
-        menu.addAction(refresh_action)
-        menu.addAction("Rebuild thumbnails (Ctrl+F5)").triggered.connect(lambda: self.refresh_folder(force=True))
-
-        # Map to global relative to thumbnail_view
-        menu.exec(self.thumbnail_view.viewport().mapToGlobal(pos))
 
     def closeEvent(self, event):
         super().closeEvent(event)

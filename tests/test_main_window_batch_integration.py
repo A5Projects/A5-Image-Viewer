@@ -98,7 +98,7 @@ class MainWindowBatchIntegrationTests(unittest.TestCase):
             view = window.thumbnail_view
             try:
                 view.set_file_access_paused(True)
-                for mode in ("name", "date", "type"):
+                for mode in ("name", "date", "size", "type"):
                     for reverse in (False, True):
                         with self.subTest(mode=mode, reverse=reverse):
                             window.sort_key, window.sort_reverse = mode, reverse

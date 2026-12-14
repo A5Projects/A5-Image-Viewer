@@ -7,11 +7,78 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 from PyQt6.QtTest import QTest
 
-from ui.dialogs import RenameDialog
+from ui.dialogs import CopyMoveDialog, RenameDialog
 from ui.main_window import MainWindow
+from utils import file_ops
+
+
+class CopyMoveDialogTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(file_ops, "CONFIG_FILE", os.path.join(folder, "config.json")))
+        self.enterContext(patch.object(CopyMoveDialog, "_session_size", None))
+        self.recent = os.path.join(folder, "Recent")
+        self.favorite = os.path.join(folder, "Favorite")
+        file_ops.add_recent_folder(self.recent)
+        file_ops.add_favorite_folder(self.favorite)
+        file_ops.set_favorite_display_name(self.favorite, "My destination")
+
+    def test_selecting_a_favorite_uses_its_path_and_supports_relative_destinations(self):
+        dialog = CopyMoveDialog()
+        self.addCleanup(dialog.close)
+        self.assertEqual(dialog.path_edit.text(), self.recent)
+        dialog.path_edit.setText("typed destination")
+        dialog.tabs.setCurrentWidget(dialog.favorites_list)
+        self.assertEqual(dialog.path_edit.text(), "typed destination")
+        item = dialog.favorites_list.item(0)
+        self.assertIn("My destination", item.text())
+        self.assertEqual(item.toolTip(), self.favorite)
+
+        dialog.favorites_list.setCurrentRow(0)
+        self.assertEqual(dialog.path_edit.text(), self.favorite)
+        self.assertEqual(dialog.path_edit.toolTip(), self.favorite)
+        with patch("ui.dialogs.QFileDialog.getExistingDirectory", return_value="") as browse:
+            dialog.browse_folder()
+            self.assertEqual(browse.call_args.args[2], self.favorite)
+        dialog.path_edit.setText("Subfolder")
+        QTest.keyClick(dialog.path_edit, Qt.Key.Key_Return)
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        self.assertEqual(dialog.selected_folder, os.path.join(self.favorite, "Subfolder"))
+
+    def test_double_clicking_favorite_confirms_move_with_the_actual_path(self):
+        dialog = CopyMoveDialog(is_move=True)
+        self.addCleanup(dialog.close)
+        dialog.tabs.setCurrentWidget(dialog.favorites_list)
+        item = dialog.favorites_list.item(0)
+        dialog.favorites_list.itemDoubleClicked.emit(item)
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        self.assertEqual(dialog.selected_folder, self.favorite)
+
+    def test_resized_dialog_is_remembered_for_copy_and_move_after_close(self):
+        dialog = CopyMoveDialog()
+        self.addCleanup(dialog.close)
+        available = dialog.screen().availableGeometry().size()
+        if available.width() >= 700:
+            self.assertGreaterEqual(dialog.width(), 650)
+        size = QSize(640, 380).boundedTo(available - QSize(40, 66))
+        saved_config = file_ops.load_config()
+        dialog.resize(size)
+        dialog.show()
+        self.app.processEvents()
+        dialog.close()
+
+        move = CopyMoveDialog(is_move=True)
+        self.addCleanup(move.close)
+        self.assertEqual(move.size(), size)
+        self.assertEqual(file_ops.load_config(), saved_config)
 
 
 class RenameDialogTests(unittest.TestCase):

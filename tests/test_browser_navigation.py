@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import QPoint, Qt, QTimer
-from PyQt6.QtGui import QColor, QImage, QShortcut, QStandardItem
+from PyQt6.QtGui import QColor, QContextMenuEvent, QImage, QShortcut, QStandardItem
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
@@ -71,6 +71,72 @@ class BrowserNavigationTests(unittest.TestCase):
         while not condition() and time.monotonic() < deadline:
             QTest.qWait(10)
         self.assertTrue(condition())
+
+    def test_blank_thumbnail_menu_creates_folder_in_empty_directory(self):
+        folder = Path(self.temp.name) / "empty"
+        folder.mkdir()
+        self.assertTrue(self.window.navigate_to_folder(str(folder)))
+        self.wait_until(lambda: not self.view.loading)
+        self.assertEqual(self.view.model().rowCount(), 0)
+        pos = QPoint(5, 5)
+        event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, pos,
+                                  self.view.viewport().mapToGlobal(pos))
+
+        def create_from_menu(menu, _):
+            next(action for action in menu.actions() if action.text() == "Create New Folder...").trigger()
+
+        with (patch("ui.main_window.QMenu.exec", create_from_menu),
+              patch("ui.main_window.QInputDialog.getText", return_value=("New album", True))):
+            self.app.sendEvent(self.view.viewport(), event)
+
+        created = folder / "New album"
+        self.assertTrue(created.is_dir())
+        self.assertEqual(Path(self.view.currentIndex().data(PATH_ROLE)), created)
+        self.assertEqual(self.view.currentIndex().data(KIND_ROLE), "folder")
+
+    def test_thumbnail_sort_menu_matches_toolbar_and_saves_size_order(self):
+        folder = Path(self.temp.name) / "album"
+        folder.mkdir()
+        file_ops.add_favorite_folder(str(folder))
+        (folder / "subfolder").mkdir()
+        for name, size in (("a.txt", 10), ("b.txt", 40), ("c.txt", 10)):
+            (folder / name).write_bytes(b"a" * size)
+        self.window.show_text = True
+        self.assertTrue(self.window.navigate_to_folder(str(folder)))
+        self.wait_until(lambda: not self.view.loading)
+
+        def choose_sort(menu, _):
+            submenu = next(action.menu() for action in menu.actions() if action.text() == "Sort by")
+            options = submenu.actions()
+            combo = self.window.sort_combo
+            self.assertEqual([action.text() for action in options],
+                             [combo.itemText(i) for i in range(combo.count())])
+            self.assertEqual([action.text() for action in options if action.isChecked()],
+                             [combo.currentText()])
+            next(action for action in options if action.text() == "Size ↓").trigger()
+
+        blank = QPoint(self.view.viewport().width() - 2, self.view.viewport().height() - 2)
+        self.assertFalse(self.view.indexAt(blank).isValid())
+        with patch("ui.main_window.QMenu.exec", choose_sort):
+            self.view.customContextMenuRequested.emit(blank)
+        self.wait_until(lambda: not self.view.loading)
+        self.assertEqual(self.window.sort_combo.currentData(), ("size", True))
+        self.assertEqual(file_ops.get_favorite_sort_setting(str(folder)), ("size", True))
+        self.assertEqual([record[1] for record in self.view.files],
+                         ["subfolder", "b.txt", "c.txt", "a.txt"])
+
+        combo = self.window.sort_combo
+        combo.setCurrentIndex(combo.findText("Size ↑"))
+        self.wait_until(lambda: not self.view.loading)
+        self.assertEqual([record[1] for record in self.view.files],
+                         ["subfolder", "a.txt", "c.txt", "b.txt"])
+        self.assertEqual(file_ops.get_favorite_sort_setting(str(folder)), ("size", False))
+
+        replaced = self.view.item_for_path(str(folder / "b.txt")).data(PATH_ROLE)
+        Path(replaced).write_bytes(b"short")
+        self.window.add_thumbnail_paths([replaced])
+        self.assertEqual([record[1] for record in self.view.files],
+                         ["subfolder", "b.txt", "a.txt", "c.txt"])
 
     def test_swipe_navigation_is_scoped_to_thumbnail_view(self):
         from tests.test_swipe_navigation import wheel

@@ -4,11 +4,14 @@ from contextlib import contextmanager
 from io import BytesIO
 from threading import Condition
 
-from PIL import Image
+from PIL import Image, ImageOps
 from PyQt6.QtCore import QRect, QSize, Qt
 from PyQt6.QtGui import QImage, QImageIOHandler
 
-from utils.image_loading import MIB, _first_frame_size, open_image_reader
+from utils.image_loading import (
+    MIB, _first_frame_size, avif_to_qimage, can_fallback_to_avif,
+    open_avif_image, open_image_reader,
+)
 
 
 class ThumbnailDecodeBudget:
@@ -72,7 +75,27 @@ def _baseline_jpeg(header):
 def _prepare(path, bounds, fill, budget):
     with open_image_reader(path) as (reader, source):
         size, cost = _configure(reader, source, path, bounds, fill, budget)
-        yield reader, size, cost
+        if not size.isEmpty() or not can_fallback_to_avif(reader, source):
+            yield reader.read, size, cost
+            return
+
+    with open_avif_image(path) as (image, encoded_size):
+        size = QSize(*image.size)
+        target = bounds if fill else size.scaled(bounds, Qt.AspectRatioMode.KeepAspectRatio)
+        target = target.expandedTo(QSize(1, 1))
+        # Unlike Qt's JPEG decoder, Pillow decodes a full AVIF frame before
+        # scaling. Include decoder buffers, Pillow pixels and the Qt output.
+        cost = encoded_size + 12 * (size.width() * size.height() + target.width() * target.height())
+        yield lambda: _scale_avif(image, target, fill), size, cost
+
+
+def _scale_avif(image, size, fill):
+    target = (size.width(), size.height())
+    if fill:
+        scaled = ImageOps.fit(image, target, Image.Resampling.BILINEAR)
+    else:
+        scaled = image.resize(target, Image.Resampling.BILINEAR)
+    return avif_to_qimage(scaled)
 
 
 def _configure(reader, source, path, bounds, fill, budget):
@@ -117,24 +140,27 @@ def _configure(reader, source, path, bounds, fill, budget):
 def read_scaled_thumbnail(path, bounds, *, fill=False, queue=None):
     budget = queue.decode_budget if queue else None
     while queue is None or queue.running:
-        with _prepare(path, bounds, fill, budget) as (reader, size, cost):
+        with _prepare(path, bounds, fill, budget) as (read, size, cost):
             if size.isEmpty() or not budget:
-                return size, QImage() if size.isEmpty() else reader.read()
+                return size, QImage() if size.isEmpty() else read()
             if budget.acquire(cost, queue, wait=False):
                 try:
-                    return size, reader.read() if queue.running else QImage()
+                    return size, read() if queue.running else QImage()
                 finally:
                     budget.release(cost)
-        # The first reader and its Windows handle are closed before this wait.
+        # Also release the callable's reference to Pillow's compressed input
+        # before waiting. The Windows file handles are already closed.
+        del read
         if not budget.acquire(cost, queue):
             return size, QImage()
         try:
             if not queue.running:
                 return size, QImage()
-            with _prepare(path, bounds, fill, budget) as (reader, size, updated_cost):
+            with _prepare(path, bounds, fill, budget) as (read, size, updated_cost):
                 if updated_cost > cost:
+                    del read
                     continue  # The file changed. Reserve for its new dimensions.
-                return size, reader.read() if queue.running and not size.isEmpty() else QImage()
+                return size, read() if queue.running and not size.isEmpty() else QImage()
         finally:
             budget.release(cost)
     return QSize(), QImage()
